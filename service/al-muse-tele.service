@@ -1,0 +1,21 @@
+# systemd user unit cho AL Muse Tele bridge.
+# Cai dat: cp file nay vao ~/.config/systemd/user/al-muse-tele.service
+# roi chay service/install.sh (no tu thay %h = $HOME, khong can sua tay).
+[Unit]
+Description=AL Muse Tele bridge (Telegram bot cho Muse)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/workspace/al-muse-tele/service
+EnvironmentFile=%h/workspace/al-muse-tele/service/.env
+ExecStart=/usr/bin/python3 %h/workspace/al-muse-tele/service/muse_tele_bridge.py
+Restart=always
+RestartSec=5
+# Restart=always chi co tac dung khi systemd user con chay.
+# Sau khi VM cua Muse bi thay the, phai co buoc khoi dong lai (xem install.sh
+# va ensure_running.sh): mo Space len, hoac chay ensure_running.sh.
+
+[Install]
+WantedBy=default.target

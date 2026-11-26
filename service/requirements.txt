@@ -1,0 +1,3 @@
+# Khong co dependency ngoai: service chi dung Python standard library
+# (urllib, json, argparse, unittest). Python 3.11+ la du.
+# No external dependencies: standard library only. Python 3.11+.

@@ -1,0 +1,31 @@
+#!/bin/sh
+# Kiem tra bridge co song khong, chet thi khoi dong lai. Space goi file nay
+# moi khi mo dashboard, va lich kiem tra dinh ky (cron) goi file nay.
+# Tra ve 0 neu bridge dang chay, 1 neu vua khoi dong lai, 2 neu khong khoi dong duoc.
+set -u
+DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+HEALTH="$DIR/data/health.json"
+NOW=$(date +%s)
+
+is_fresh() {
+  [ -f "$HEALTH" ] || return 1
+  TS=$(python3 -c "import json,sys; print(json.load(open('$HEALTH')).get('checked_at',0))" 2>/dev/null || echo 0)
+  [ $((NOW - TS)) -lt 120 ]
+}
+
+if is_fresh; then
+  echo "bridge dang chay (health moi $((NOW - $(python3 -c "import json; print(json.load(open('$HEALTH')).get('checked_at',0))"))) giay truoc)"
+  exit 0
+fi
+
+echo "bridge khong tuoi / khong co health — khoi dong lai..."
+if command -v systemctl >/dev/null && systemctl --user restart al-muse-tele.service 2>/dev/null; then
+  sleep 5
+  is_fresh && { echo "da khoi dong lai bang systemd"; exit 1; }
+fi
+# Fallback: chay nen truc tiep (se mat khi VM doi, nhung cuu duoc phien nay).
+nohup python3 "$DIR/muse_tele_bridge.py" >> "$DIR/data/bridge.log" 2>&1 &
+sleep 5
+is_fresh && { echo "da khoi dong lai bang nohup (PID $!)"; exit 1; }
+echo "KHONG khoi dong duoc bridge — xem $DIR/data/bridge.log"
+exit 2

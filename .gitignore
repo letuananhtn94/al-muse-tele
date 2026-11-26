@@ -1,0 +1,6 @@
+# Token va du lieu chay — KHONG BAO GIO commit.
+service/.env
+service/data/
+*.log
+__pycache__/
+*.pyc
