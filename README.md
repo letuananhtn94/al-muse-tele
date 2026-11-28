@@ -28,8 +28,8 @@ lại khi máy ảo của Muse bị thay thế.
 - `al-muse-tele/SKILL.md` — bản đặc tả dựng Space (Muse khác đọc file này).
 - `service/` — code Python thật (chỉ dùng standard library):
   `muse_tele_bridge.py`, `protocol.py`, `config.py`, `queue.py`,
-  `test_protocol.py`, `.env.example`, `al-muse-tele.service`,
-  `install.sh`, `ensure_running.sh`, `run.sh`.
+  `received.py`, `test_protocol.py`, `.env.example`,
+  `al-muse-tele.service`, `install.sh`, `ensure_running.sh`, `run.sh`.
 - `docs/SETUP.md` — tạo bot, lập group, cấu hình từng Muse.
 - `docs/PROTOCOL.md` — định dạng thẻ task / kết quả / trạng thái.
 
@@ -40,9 +40,15 @@ lại khi máy ảo của Muse bị thay thế.
   commit, không gửi vào group.
 - **Chỉ có 1 leader mỗi group.** Leader giao việc, worker chỉ nhận
   việc ghi đúng `muse_id` của mình.
-- **Bot không nhận được tin nhắn của bot khác** (giới hạn của Telegram
-  Bot API). Thẻ task trên group để con người đọc; việc đến tay worker
-  qua **queue** — xem `docs/PROTOCOL.md`.
+- **Giao việc trực tiếp bot-to-bot, không cần queue.** Bật
+  Bot-to-Bot Communication Mode ở @BotFather cho mọi bot, tắt Group
+  Privacy Mode, cho mọi bot làm admin trong group (Bot API 10.0+).
+  Thẻ task luôn có dòng mention `/task@worker01_bot` ở đầu. Mỗi Muse
+  tự lưu task đã nhận vào `data/tasks_received.json` để tránh nhận
+  trùng; chỉ bot trong `ALLOWED_BOT_USERNAMES` mới được giao việc,
+  chỉ leader được giao việc, worker không bao giờ forward lại task —
+  xem `docs/PROTOCOL.md`. Queue chỉ còn là fallback khi tắt
+  bot-to-bot.
 - Service chạy bằng systemd user + script `ensure_running.sh`. Chỉ bật
   systemd thôi chưa đủ để khẳng định tự khởi động lại được sau khi thay
   máy ảo — phải kiểm chứng theo mục Kiểm chứng trong `SKILL.md`.
@@ -80,9 +86,16 @@ Muse's own machine and restarts itself when that Muse's VM is replaced.
   only in that Muse's `service/.env` (chmod 600), never committed,
   never posted in the group.
 - **Exactly one leader per group.**
-- **A bot never receives another bot's messages** (Telegram Bot API
-  limit). Task cards in the group are for humans; reliable delivery
-  uses the **queue** — see `docs/PROTOCOL.md`.
+- **Direct bot-to-bot assignment, no queue needed.** Enable
+  Bot-to-Bot Communication Mode in @BotFather for every bot, disable
+  Group Privacy Mode, and make every bot an admin in the group
+  (Bot API 10.0+). Task cards start with a `/task@worker01_bot`
+  mention line. Each Muse saves received tasks to
+  `data/tasks_received.json` to avoid duplicates; only bots in
+  `ALLOWED_BOT_USERNAMES` may assign work, only the leader may
+  originate tasks, and workers never forward a task — see
+  `docs/PROTOCOL.md`. The queue is only a fallback when bot-to-bot
+  is disabled.
 - The service runs via a systemd user unit plus `ensure_running.sh`.
   Enabling systemd alone does not prove it restarts after a VM
   replacement — verify per the Verification section in `SKILL.md`.

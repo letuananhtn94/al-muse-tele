@@ -8,18 +8,25 @@ Run on each Muse's own machine::
     python3 muse_tele_bridge.py --self-test  # no network: config + protocol
 
 What it does:
-  1. Long-polls ONLY this Muse's own bot (getUpdates). It never polls
-     another Muse's bot, and it never assumes it can see another bot's
-     group messages (Telegram does not deliver bot-to-bot messages).
-  2. Accepts a task card addressed to this Muse when a human forwards it
-     to this bot (DM or group mention), or when /assign comes from an
-     allowed leader Telegram user id.
-  3. Polls the task queue for tasks addressed to this Muse, claims one,
-     and appends it to the local inbox (data/inbox.jsonl) for the Muse
-     itself to pick up and work on. This service does NOT do the work —
-     the Muse does. The service is the mailbox + doorbell.
+  1. Long-polls ONLY this Muse's own bot (getUpdates). With Telegram's
+     Bot-to-Bot Communication Mode enabled in @BotFather for every bot
+     (plus admin + privacy off in the group), this bot DOES receive
+     another bot's group message when it mentions it (``/task@ThisBot``)
+     or replies to it — that is the direct delivery path. No queue
+     needed for that path.
+  2. Accepts a task card addressed to this Muse from (a) the leader bot
+     or another allowlisted bot in the group, (b) a human (Le) DMing
+     this bot or posting in the group, or (c) /assign from an allowed
+     leader Telegram user id. Every accepted task is saved immediately
+     in data/tasks_received.json (dedup by task id + Telegram message
+     id) and appended to data/inbox.jsonl for the Muse itself to pick
+     up and work on. This service does NOT do the work — the Muse does.
+     The service is the mailbox + doorbell.
+  3. The task queue (queue.py) is only a fallback when
+     BOT_TO_BOT_ENABLED=false. It is not the delivery path anymore.
   4. Posts status / result cards to the group through this Muse's bot,
      from the outbox (data/outbox.jsonl), so humans see progress.
+     Workers never re-post a task they received — that is the loop guard.
 
 Config: service/.env (see .env.example) or environment variables.
 State: data/state.json, data/health.json — the Space dashboard and
@@ -43,9 +50,11 @@ sys.path.insert(0, str(HERE))
 
 from config import load_config, mask_token  # noqa: E402
 from protocol import (  # noqa: E402
-    format_result, format_status, new_task_id, parse_task, validate_muse_id,
+    MAX_HOPS, format_result, format_status, new_task_id, parse_task,
+    validate_muse_id,
 )
 from queue import make_queue, new_task_record  # noqa: E402
+from received import RateLimiter, ReceivedTaskStore  # noqa: E402
 
 API = "https://api.telegram.org/bot"
 
@@ -89,6 +98,8 @@ class Bridge:
         self.client = TelegramClient(self.config.bot_token)
         self.queue = make_queue(self.config.queue_backend,
                                 self.data_dir, self.config.queue_url)
+        self.received = ReceivedTaskStore(self.data_dir / "tasks_received.json")
+        self.rate_limiter = RateLimiter(self.config.max_tasks_per_minute)
         self.state_path = self.data_dir / "state.json"
         self.health_path = self.data_dir / "health.json"
         self.state = self._load_state()
@@ -128,8 +139,19 @@ class Bridge:
         self.state["seen_task_ids"] = (self.state["seen_task_ids"] + [task_id])[-500:]
 
     # -- inbound ---------------------------------------------------------
-    def handle_text(self, text: str, chat_id: str, sender_id: int) -> str | None:
-        """Return a reply to send, or None. Pure logic, no network."""
+    def handle_text(self, text: str, chat_id: str, sender_id: int,
+                    *, sender_is_bot: bool = False,
+                    sender_bot_username: str = "",
+                    telegram_message_id: int = 0) -> str | None:
+        """Return a reply to send, or None. Pure logic, no network.
+
+        Loop guards for bot senders, in order: bot-to-bot must be enabled,
+        sender bot must be allowlisted, sender must not be this bot itself,
+        mention (when present) must name this bot, hop must be 0, the task
+        must come from the leader, and the task must not be a duplicate.
+        Any failure drops the message silently — replying to a bad task
+        card is itself a loop risk.
+        """
         text = (text or "").strip()
         if text in ("/start", "/help"):
             return (
@@ -137,7 +159,8 @@ class Bridge:
                 f"vai tro {self.config.role}).\n"
                 "Lenh: /ping /status /whoami\n"
                 "Leader giao viec bang: /assign <muse_id> <tieu de> | <noi dung>\n"
-                "Nhan viec qua the [MUSE-TASK] duoc chuyen tiep, hoac qua queue."
+                "Nhan viec truc tiep bot-to-bot trong group (/task@bot), "
+                "hoac DM thang cho bot nay."
             )
         if text == "/ping":
             return "pong"
@@ -146,14 +169,41 @@ class Bridge:
         if text == "/status":
             return format_status(from_muse=self.config.muse_id,
                                  status="online",
-                                 detail="Bridge dang chay, dang poll bot + queue.")
+                                 detail="Bridge dang chay, dang poll bot.")
         task = parse_task(text)
-        if task and task["to"] == self.config.muse_id and not self._seen(task["id"]):
-            self._mark_seen(task["id"])
+        if task and task["to"] == self.config.muse_id:
+            if sender_is_bot:
+                sender_bot = (sender_bot_username or "").lstrip("@").lower()
+                if not self.config.bot_to_bot_enabled:
+                    self._log(f"bo task {task['id']}: bot-to-bot dang tat")
+                    return None
+                if sender_bot not in self.config.allowed_bot_usernames:
+                    self._log(f"bo task {task['id']}: bot {sender_bot} khong co trong allowlist")
+                    return None
+                if sender_bot == self.config.bot_username.lower():
+                    return None  # tin cua chinh minh
+                if task["mention_target"] and task["mention_target"].lower() != self.config.bot_username.lower():
+                    return None  # mention goi bot khac, khong phai minh
+                if task["hop"] > MAX_HOPS:
+                    self._log(f"bo task {task['id']}: hop={task['hop']} > {MAX_HOPS}")
+                    return None
+                if task["from"] != self.config.leader_muse_id:
+                    self._log(f"bo task {task['id']}: from={task['from']} khong phai leader")
+                    return None
+                if not self.rate_limiter.allow(f"bot:{sender_bot}"):
+                    self._log(f"bo task {task['id']}: qua gioi han toc do tu {sender_bot}")
+                    return None
+            # Human senders (Le) may assign directly; workers still only
+            # accept tasks whose origin is the leader or the human.
             record = new_task_record(task_id=task["id"], to=task["to"],
                                      from_muse=task["from"], title=task["title"],
                                      body=task["body"], priority=task["priority"],
                                      deadline=task["deadline"])
+            saved = self.received.add(record, sender_bot=sender_bot_username,
+                                      telegram_message_id=telegram_message_id)
+            if saved == "duplicate":
+                return None
+            self._mark_seen(task["id"])
             self._append_jsonl("inbox.jsonl", record)
             return f"Da nhan viec {task['id']}: {task['title']}"
         if text.startswith("/assign "):
@@ -181,6 +231,9 @@ class Bridge:
         task = new_task_record(task_id=new_task_id(), to=target,
                                from_muse=self.config.muse_id,
                                title=title, body=body)
+        # Direct delivery: mention the worker's bot in the group card.
+        # The queue add below is only the fallback record.
+        task["target_bot_username"] = self.config.bot_username_for(target)
         if hasattr(self.queue, "add"):
             self.queue.add(task)
         self._append_jsonl("outbox.jsonl", {"kind": "task", **task})
@@ -201,7 +254,9 @@ class Bridge:
                                    from_muse=item["from"], title=item["title"],
                                    body=item["body"],
                                    priority=item.get("priority", "normal"),
-                                   deadline=item.get("deadline", ""))
+                                   deadline=item.get("deadline", ""),
+                                   target_bot_username=item.get("target_bot_username", ""),
+                                   hop=0)
                 self.client.send_message(self.config.group_chat_id, text)
             except Exception as exc:  # keep it for the next flush, log it
                 self._log(f"outbox loi, giu lai de gui sau: {exc}")
@@ -219,8 +274,13 @@ class Bridge:
             message = update.get("message") or {}
             text = message.get("text", "")
             chat_id = str((message.get("chat") or {}).get("id", ""))
-            sender_id = (message.get("from") or {}).get("id", 0)
-            reply = self.handle_text(text, chat_id, sender_id)
+            sender = message.get("from") or {}
+            sender_id = sender.get("id", 0)
+            reply = self.handle_text(
+                text, chat_id, sender_id,
+                sender_is_bot=bool(sender.get("is_bot")),
+                sender_bot_username=sender.get("username", ""),
+                telegram_message_id=message.get("message_id", 0))
             if reply and chat_id:
                 try:
                     self.client.send_message(chat_id, reply)
@@ -256,24 +316,32 @@ class Bridge:
 
 
 def self_test() -> int:
-    """No-network check: config validation, protocol round-trip, queue."""
+    """No-network check: protocol v2, received dedup, queue fallback."""
     import tempfile
     from protocol import format_task, parse_task
+    from received import ReceivedTaskStore
     text = format_task(task_id="9f2c1a7b", to="worker-01",
                        from_muse="leader-01", title="Cat video meo",
-                       body="Cat clip 2.")
+                       body="Cat clip 2.",
+                       target_bot_username="worker01_bot", hop=0)
+    assert text.startswith("/task@worker01_bot"), text
     parsed = parse_task(text)
     assert parsed and parsed["id"] == "9f2c1a7b" and parsed["to"] == "worker-01", parsed
+    assert parsed["mention_target"] == "worker01_bot" and parsed["hop"] == 0
     assert parse_task("hello") is None
     with tempfile.TemporaryDirectory() as tmp:
-        queue = make_queue("file", tmp)
+        store = ReceivedTaskStore(Path(tmp) / "tasks_received.json")
         task = new_task_record(task_id="a1", to="worker-01",
                                from_muse="leader-01", title="T", body="B")
+        assert store.add(task, telegram_message_id=11) == "new"
+        assert store.add(task, telegram_message_id=11) == "duplicate"
+        assert store.add(task, telegram_message_id=12) == "duplicate"
+        queue = make_queue("file", tmp)
         queue.add(task)
         assert len(queue.open_for("worker-01")) == 1
         assert queue.claim("a1") is not None
         assert queue.open_for("worker-01") == []
-    print("self-test OK: protocol + queue + stdlib only")
+    print("self-test OK: protocol v2 + received dedup + queue fallback")
     return 0
 
 

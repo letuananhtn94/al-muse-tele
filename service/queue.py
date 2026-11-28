@@ -1,8 +1,12 @@
-"""Task queue: the reliable delivery channel.
+"""Task queue: FALLBACK delivery only (v2).
 
-Telegram group cards are the human-visible record. They are NOT reliable
-delivery, because a bot never receives another bot's messages. So tasks
-also go through a queue that every worker polls:
+Direct bot-to-bot delivery in the group (Bot-to-Bot Communication Mode,
+``/task@bot`` mention) is the primary path now — see protocol.py.
+This queue is kept only for when BOT_TO_BOT_ENABLED=false, e.g. local
+testing or bots that have not enabled the mode yet:
+
+Telegram group cards are the human-visible record. When bot-to-bot is
+off, tasks also go through a queue that every worker polls:
 
 * ``file`` (default): ``data/tasks.json`` on this machine. Works for one
   Muse, for local testing, and when leader and worker share a filesystem.

@@ -1,12 +1,30 @@
-"""Message protocol for AL Muse Tele.
+"""Message protocol for AL Muse Tele — direct bot-to-bot, v2.
 
 Every task / result / status that crosses Telegram is plain text, so a human
 reading the group can follow it without any tooling. Machines parse the same
 text with the functions in this module. Nothing here needs the network.
 
+Bot-to-bot delivery (Telegram Bot API 10.0+, official docs
+https://core.telegram.org/api/bots/bot-to-bot):
+  * Enable **Bot-to-Bot Communication Mode** in @BotFather for EVERY bot.
+  * Disable Group Privacy Mode in @BotFather, and make every bot an admin
+    in the group.
+  * Then a bot receives another bot's group message if the message
+    contains a command mention addressed to it (``/task@TargetBot``) or
+    is a direct reply to one of its messages. At least one of the two
+    bots must have the mode enabled. A bot with the mode enabled, admin
+    in the group and privacy off, can also receive other bots' messages
+    without a mention or reply.
+  * Outside those contexts bots still do NOT see each other's messages.
+    Private bot-to-bot DM via the Bot API is NOT supported — use the
+    group, with a mention. That is why every task card below starts
+    with a ``/task@<bot_username>`` mention line.
+  * The queue (queue.py) is only a fallback now, not the delivery path.
+
 Wire format (one card per Telegram message)::
 
-    [MUSE-TASK] id: 9f2c1a7b to: worker-01 from: leader-01 priority: normal
+    /task@worker01_bot
+    [MUSE-TASK] id: 9f2c1a7b to: worker-01 from: leader-01 priority: normal hop: 0
     Tieu de: Cat video meo
     Noi dung: Cat clip 2, doi nhan vat cho meo thanh ban.
     Han: 2026-11-28
@@ -17,12 +35,16 @@ Wire format (one card per Telegram message)::
     [MUSE-STATUS] from: worker-01 status: online
     Dang lam: 9f2c1a7b (60%)
 
-Hard rule, learned from the Telegram Bot API: a bot NEVER receives messages
-sent by another bot. So a task card posted to the group by the leader's bot
-is visible to humans, but it is NOT delivered to a worker's bot. The card
-is the human-visible record; reliable delivery uses the task queue
-(see queue.py). A worker also accepts a task card that a human forwards to
-its bot in a direct message. Never assume bot-to-bot delivery works.
+Loop prevention (also required by Telegram's own loop-prevention notes):
+  * ``hop`` is 0 on the original card and never increases — a bot never
+    forwards / re-posts a task it received. Workers only answer with
+    [MUSE-RESULT] / [MUSE-STATUS], never with [MUSE-TASK].
+  * Only the leader (``from`` == LEADER_MUSE_ID) or a human (Le) may
+    originate a task. A worker that receives a task from another worker
+    drops it.
+  * Every receiver saves the task id + Telegram message id first
+    (see received.py) and drops any repeat. A duplicate never gets a
+    second run and never gets a second reply.
 """
 
 from __future__ import annotations
@@ -33,8 +55,11 @@ import uuid
 TASK_PREFIX = "[MUSE-TASK]"
 RESULT_PREFIX = "[MUSE-RESULT]"
 STATUS_PREFIX = "[MUSE-STATUS]"
+TASK_COMMAND = "/task"
+MAX_HOPS = 1
 
 _MUSE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9\-]{0,63}$")
+_BOT_USERNAME_RE = re.compile(r"^[A-Za-z0-9_]{5,32}$")
 _STATUSES = {"pending", "claimed", "progress", "done", "failed"}
 _PRIORITIES = {"low", "normal", "high", "urgent"}
 
@@ -54,17 +79,42 @@ def validate_muse_id(muse_id: str) -> str:
     return muse_id
 
 
+def validate_bot_username(username: str) -> str:
+    username = (username or "").strip().lstrip("@")
+    if not _BOT_USERNAME_RE.match(username) or not username.lower().endswith("bot"):
+        raise ValueError(
+            "bot username phai ket thuc bang 'bot' (vd worker01_bot), "
+            f"nhan duoc: {username!r}"
+        )
+    return username
+
+
+def parse_mention(text: str) -> str:
+    """Return the bot username in a ``/task@SomeBot`` line, or ''."""
+    match = re.search(r"^/task@([A-Za-z0-9_]{5,32})\s*$",
+                      text or "", re.MULTILINE)
+    return match.group(1) if match else ""
+
+
 def format_task(*, task_id: str, to: str, from_muse: str, title: str,
                 body: str, priority: str = "normal",
-                deadline: str = "") -> str:
+                deadline: str = "", target_bot_username: str = "",
+                hop: int = 0) -> str:
     if priority not in _PRIORITIES:
         raise ValueError(f"priority khong hop le: {priority!r}")
-    lines = [
+    if hop < 0 or hop > MAX_HOPS:
+        raise ValueError(f"hop phai 0..{MAX_HOPS}, nhan duoc: {hop}")
+    lines: list[str] = []
+    if target_bot_username:
+        # Mention line first: this is what makes Telegram deliver the
+        # card to the target bot under Bot-to-Bot Communication Mode.
+        lines.append(f"{TASK_COMMAND}@{validate_bot_username(target_bot_username)}")
+    lines.append(
         f"{TASK_PREFIX} id: {task_id} to: {validate_muse_id(to)} "
-        f"from: {validate_muse_id(from_muse)} priority: {priority}",
-        f"Tieu de: {title.strip()}",
-        f"Noi dung: {body.strip()}",
-    ]
+        f"from: {validate_muse_id(from_muse)} priority: {priority} hop: {hop}"
+    )
+    lines.append(f"Tieu de: {title.strip()}")
+    lines.append(f"Noi dung: {body.strip()}")
     if deadline:
         lines.append(f"Han: {deadline.strip()}")
     return "\n".join(lines)
@@ -88,9 +138,9 @@ def format_status(*, from_muse: str, status: str, detail: str = "") -> str:
     return text
 
 
-def _header_fields(first_line: str) -> dict[str, str]:
+def _header_fields(line: str) -> dict[str, str]:
     fields: dict[str, str] = {}
-    for match in re.finditer(r"(\w+):\s*([^\s]+)", first_line):
+    for match in re.finditer(r"(\w+):\s*([^\s]+)", line):
         fields[match.group(1)] = match.group(2)
     return fields
 
@@ -104,11 +154,18 @@ def parse_task(text: str) -> dict | None:
     """Parse a ``[MUSE-TASK]`` card, or return None if it is not one."""
     if not text or TASK_PREFIX not in text:
         return None
-    first_line = text.strip().splitlines()[0]
-    if not first_line.startswith(TASK_PREFIX):
+    card_line = next(
+        (line for line in text.strip().splitlines() if TASK_PREFIX in line),
+        None,
+    )
+    if card_line is None or not card_line.strip().startswith(TASK_PREFIX):
         return None
-    fields = _header_fields(first_line)
+    fields = _header_fields(card_line)
     if not {"id", "to", "from"}.issubset(fields):
+        return None
+    try:
+        hop = int(fields.get("hop", "0"))
+    except ValueError:
         return None
     return {
         "kind": "task",
@@ -116,6 +173,8 @@ def parse_task(text: str) -> dict | None:
         "to": fields["to"],
         "from": fields["from"],
         "priority": fields.get("priority", "normal"),
+        "hop": hop,
+        "mention_target": parse_mention(text),
         "title": _body_field(text, "Tieu de"),
         "body": _body_field(text, "Noi dung"),
         "deadline": _body_field(text, "Han"),

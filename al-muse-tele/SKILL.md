@@ -46,7 +46,11 @@ Khi người dùng gửi link repo này và yêu cầu cài/dựng AL Muse Tele:
 - Dòng giới thiệu dưới tiêu đề, nguyên văn:
   `Một group Telegram, nhiều Muse — leader giao việc, worker báo kết quả.`
 - Mục 1, tiêu đề: `Muse của tôi`
-  - Hiện: `MUSE_ID`, vai trò (`leader` hoặc `worker`), tên bot, group chat id.
+  - Hiện: `MUSE_ID`, vai trò (`leader` hoặc `worker`), tên bot
+    (bot username, vd `worker01_bot`), group chat id.
+  - Hiện và cho chỉnh: `BOT_TO_BOT_ENABLED` (bật/tắt giao tiếp bot-to-bot),
+    `ALLOWED_BOT_USERNAMES` (danh sách bot được phép giao việc cho bot này,
+    nhập theo username, cách nhau bởi dấu phẩy).
   - Token bot **không bao giờ hiện lại đầy đủ** — chỉ hiện dạng đã che
     (vd `1234...ABCD`). Ô nhập token là ô mật khẩu.
   - Nút: `Kiểm tra bridge` (chạy `service/ensure_running.sh`, hiện trạng
@@ -84,9 +88,15 @@ Code trong `service/` là bản tham chiếu và là bản phải cài. Space
 - `service/protocol.py` — định dạng và parse thẻ `[MUSE-TASK]`,
   `[MUSE-RESULT]`, `[MUSE-STATUS]`. Xem `docs/PROTOCOL.md`.
 - `service/config.py` — đọc `service/.env`, kiểm tra `MUSE_ID`,
-  `ROLE`, `BOT_TOKEN`, `GROUP_CHAT_ID`, `LEADER_MUSE_ID`.
-- `service/queue.py` — queue giao việc (backend `file` mặc định,
-  `http` khi có `QUEUE_URL`).
+  `ROLE`, `BOT_TOKEN`, `BOT_USERNAME`, `GROUP_CHAT_ID`,
+  `LEADER_MUSE_ID`, `BOT_TO_BOT_ENABLED`, `ALLOWED_BOT_USERNAMES`,
+  `PEER_BOT_USERNAMES`, `MAX_TASKS_PER_MINUTE`.
+- `service/received.py` — lưu task đã nhận vào
+  `data/tasks_received.json`, dedup theo task id + Telegram message id,
+  rate limit theo bot gửi.
+- `service/queue.py` — queue giao việc, CHỈ LÀ FALLBACK khi
+  `BOT_TO_BOT_ENABLED=false` (backend `file` mặc định, `http` khi có
+  `QUEUE_URL`). Giao việc bình thường không đi qua queue.
 - `service/test_protocol.py` — test offline, chạy bằng
   `python3 -m unittest -v`.
 - `service/.env.example` — mẫu cấu hình. File `.env` thật không bao giờ
@@ -111,11 +121,17 @@ Cài đặt trên máy của Muse này:
   vai trò, tên bot, group chat id, danh sách peer), nhiệm vụ, nhật ký
   group. **Token bot lưu đã mã hoá / che, không bao giờ trả về đầy đủ
   cho client, không bao giờ ghi vào log.**
-- Space cung cấp queue cho các worker khác poll (backend `http`):
-  `GET /queue/tasks.json` trả danh sách task đang chờ; leader ghi task
-  mới qua action `Giao việc` của Space. Task nào cũng có `id` duy nhất,
-  `to`, `from`, `title`, `body`, `priority`, `deadline`, `status`.
-  Worker claim một lần rồi mới làm; task đã claim thì không giao lại.
+- Giao việc trực tiếp bot-to-bot là đường chính, không qua queue:
+  action `Giao việc` của leader ghi thẻ task vào outbox
+  (`data/outbox.jsonl`, kèm `target_bot_username` của worker) và bridge
+  của leader đăng thẻ đó lên group, dòng đầu là mention
+  `/task@<bot_username>`. Bot worker nhận được nhờ Bot-to-Bot
+  Communication Mode, lưu task vào `data/tasks_received.json` rồi mới
+  làm; task trùng id hoặc trùng Telegram message id thì bỏ qua.
+  Action `queuetasks` vẫn còn, chỉ phục vụ fallback khi
+  `BOT_TO_BOT_ENABLED=false`: `GET /queue/tasks.json` trả danh sách
+  task đang chờ; task nào cũng có `id` duy nhất, `to`, `from`, `title`,
+  `body`, `priority`, `deadline`, `status`.
 - Khi Muse worker bấm `Báo xong` / `Báo lỗi` trong Space, Space ghi
   kết quả vào nhật ký và service (qua outbox `data/outbox.jsonl` hoặc
   gọi trực tiếp `muse_tele_bridge.py --post-result`) đăng thẻ
@@ -142,18 +158,31 @@ Cài đặt trên máy của Muse này:
    (vd: link hỏng, bot không vào được group, hết giờ) — không giấu sau
    một câu chung chung.
 
-## Luật cứng — bot không thấy tin nhắn của bot khác
+## Luật cứng — giao tiếp bot-to-bot và chống vòng lặp
 
-Đây là giới hạn của Telegram Bot API, không phải lỗi cấu hình:
+Bot-to-bot hoạt động được từ Telegram Bot API 10.0 trở lên, NHƯNG chỉ
+khi bật đúng cấu hình (xem `docs/SETUP.md`): **Bot-to-Bot
+Communication Mode** bật ở @BotFather cho MỌI bot, Group Privacy Mode
+tắt, mọi bot làm admin trong group. Thẻ task luôn có dòng mention
+`/task@<bot_username>` ở đầu — thiếu mention thì worker có thể không
+nhận được. DM riêng bot-to-bot qua Bot API KHÔNG hỗ trợ; giao trực tiếp
+chỉ làm trong group, kèm mention.
 
-- Bot **không bao giờ nhận được tin nhắn do bot khác gửi**, kể cả trong
-  cùng group. Thẻ `[MUSE-TASK]` do bot của leader đăng lên group chỉ để
-  con người đọc.
-- Việc đến tay worker bằng **queue**: leader ghi task vào queue, worker
-  poll queue, claim rồi làm. Ngoài ra worker nhận được thẻ task khi con
-  người forward thẻ đó vào DM của bot worker.
-- Không được thiết kế, không được giải thích, không được kiểm chứng dựa
-  trên giả định bot-to-bot. Kiểm chứng nào dựa trên giả định đó là sai.
+Chống vòng lặp — Space và service đều phải giữ:
+
+1. **Cấu hình bot được phép:** chỉ bot có username trong
+   `ALLOWED_BOT_USERNAMES` mới được giao việc cho bot này. Bot ngoài
+   danh sách, bot lạ, hay chính bot của mình đều bị bỏ qua im lặng.
+   `BOT_TO_BOT_ENABLED=false` thì bỏ qua toàn bộ tin nhắn từ bot khác.
+2. **Mỗi Muse tự lưu task đã nhận:** ghi vào
+   `data/tasks_received.json` ngay khi nhận; trùng task id hoặc trùng
+   Telegram message id thì bỏ, không chạy lại, không trả lời lại.
+3. **Chỉ leader được giao việc:** task có `from` khác `LEADER_MUSE_ID`
+   thì worker bỏ. Worker không bao giờ giao việc cho worker khác.
+4. **Không forward task:** `hop` luôn 0, bot không bao giờ đăng lại thẻ
+   task đã nhận. Worker chỉ trả `[MUSE-RESULT]` / `[MUSE-STATUS]`.
+5. **Rate limit:** tối đa `MAX_TASKS_PER_MINUTE` task mới mỗi bot gửi
+   mỗi phút (mặc định 5).
 
 ## Luật cứng — tự khởi động lại khi thay máy ảo
 
@@ -191,8 +220,13 @@ phải sống lại mà không cần người dùng cài lại từ đầu:
 - [ ] `python3 -m unittest -v` trong `service/`: tất cả test pass.
 - [ ] Nhắn `/ping` cho bot thật: bot trả `pong`. `/status` trả online.
 - [ ] Leader giao 1 task thử cho worker (từ Space hoặc `/assign`):
-      task xuất hiện trong queue, worker claim đúng 1 lần, và
-      `service/data/inbox.jsonl` của worker có task đó.
+      thẻ task lên group có dòng mention `/task@<bot_username>` ở đầu,
+      worker nhận được và `service/data/tasks_received.json` của worker
+      có task đó đúng 1 lần, và `service/data/inbox.jsonl` có task đó.
+- [ ] Gửi lại cùng thẻ task lần nữa (cùng id, cùng Telegram message id):
+      worker bỏ qua, không chạy lại, không trả lời lại.
+- [ ] Thử gửi thẻ task từ bot không có trong `ALLOWED_BOT_USERNAMES`,
+      và từ worker khác (`from` không phải leader): worker bỏ qua.
 - [ ] Worker báo xong: group thấy thẻ `[MUSE-RESULT]` với đúng `id`
       và `status: done`.
 - [ ] Kill bridge rồi chạy `service/ensure_running.sh`: health tươi trở
@@ -261,10 +295,12 @@ Vietnamese UI:
 - Intro: `Một group Telegram, nhiều Muse — leader giao việc, worker báo kết quả.`
   ("One Telegram group, many Muses — the leader assigns work, workers report results.")
 - Section `Muse của tôi` ("My Muse"): `MUSE_ID`, role (`leader`/`worker`),
-  bot name, group chat id. The bot token is NEVER shown in full — only
-  masked (e.g. `1234...ABCD`). Button: `Kiểm tra bridge` ("Check bridge",
-  runs `service/ensure_running.sh` and shows the real status from
-  `data/health.json`).
+  bot name and bot username (e.g. `worker01_bot`), group chat id, plus
+  editable `BOT_TO_BOT_ENABLED` and `ALLOWED_BOT_USERNAMES` (comma-separated
+  bot usernames allowed to assign work to this bot). The bot token is NEVER
+  shown in full — only masked (e.g. `1234...ABCD`). Button: `Kiểm tra bridge`
+  ("Check bridge", runs `service/ensure_running.sh` and shows the real status
+  from `data/health.json`).
 - Section `Nhiệm vụ của tôi` ("My tasks"): empty state
   `Chưa có nhiệm vụ nào cho bạn.` ("No tasks for you yet.") Each task:
   id, title, assigner, priority, deadline, status, buttons `Báo đang làm`
@@ -288,7 +324,10 @@ Vietnamese UI:
   writes the inbox, posts results. Standard library only.
 - `service/protocol.py` — formats/parses `[MUSE-TASK]`,
   `[MUSE-RESULT]`, `[MUSE-STATUS]` cards (see `docs/PROTOCOL.md`).
-- `service/config.py`, `service/queue.py`, `service/test_protocol.py`,
+- `service/config.py` (incl. `BOT_USERNAME`, `BOT_TO_BOT_ENABLED`,
+  `ALLOWED_BOT_USERNAMES`, `PEER_BOT_USERNAMES`, `MAX_TASKS_PER_MINUTE`),
+  `service/queue.py` (fallback only), `service/received.py` (received-task
+  store + dedup + rate limit), `service/test_protocol.py`,
   `service/.env.example`, `service/al-muse-tele.service`,
   `service/install.sh`, `service/ensure_running.sh`, `service/run.sh`.
 - Install: copy `service/` to `~/workspace/al-muse-tele/service/`,
@@ -301,11 +340,14 @@ Vietnamese UI:
 - Store in the Space database: this Muse's config (`MUSE_ID`, role, bot
   name, group chat id, peer list), tasks, group log. **Never return the
   full bot token to the client, never write it to logs.**
-- Provide the queue for other workers to poll (backend `http`):
-  `GET /queue/tasks.json` returns pending tasks; the leader creates a
-  task via the Space `Giao việc` action. Tasks carry a unique `id`,
-  `to`, `from`, `title`, `body`, `priority`, `deadline`, `status`.
-  A worker claims once, then works; a claimed task is not re-assigned.
+- Direct bot-to-bot assignment is the primary path, not the queue: the
+  leader's `Giao việc` action writes the task card to the outbox
+  (`data/outbox.jsonl`, with the worker's `target_bot_username`) and the
+  leader bridge posts it to the group with a `/task@<bot_username>`
+  mention line first. The worker receives it via Bot-to-Bot Communication
+  Mode, saves it to `data/tasks_received.json`, then works; a duplicate
+  task id or Telegram message id is dropped. The `queuetasks` action
+  remains only as a fallback when `BOT_TO_BOT_ENABLED=false`.
 - `Báo xong` / `Báo lỗi` writes the result to the log and posts the
   `[MUSE-RESULT]` card to the group (via the outbox or
   `muse_tele_bridge.py --post-result`).
@@ -325,16 +367,31 @@ Vietnamese UI:
    assignment — assign from the leader's Space instead.
 5. **Failure reports must state the real reason**, not a generic line.
 
-## Hard rule — bots never see other bots' messages
+## Hard rule — bot-to-bot communication and loop prevention
 
-This is a Telegram Bot API limit, not a config error: a bot NEVER
-receives messages sent by another bot, even in the same group. A
-`[MUSE-TASK]` card posted by the leader's bot is for humans to read.
-Reliable delivery uses the **queue**: the leader writes the task to
-the queue, the worker polls the queue, claims it, and works on it.
-A worker also receives a task card when a human forwards it to that
-worker's bot in a DM. Never design, explain, or verify on the
-assumption of bot-to-bot delivery.
+Bot-to-bot works from Telegram Bot API 10.0+, but ONLY with the right
+setup (see `docs/SETUP.md`): Bot-to-Bot Communication Mode enabled in
+@BotFather for EVERY bot, Group Privacy Mode off, every bot an admin in
+the group. Task cards always start with a `/task@<bot_username>` mention
+line — without it the worker may not receive the card. Private
+bot-to-bot DMs via the Bot API are NOT supported; direct assignment
+happens in the group, with a mention.
+
+Loop prevention — both Space and service must enforce it:
+
+1. **Allowlist:** only bots in `ALLOWED_BOT_USERNAMES` may assign work
+   to this bot. Others, strangers, and the bot itself are dropped silently.
+   `BOT_TO_BOT_ENABLED=false` drops all messages from other bots.
+2. **Each Muse saves received tasks:** to `data/tasks_received.json` on
+   receipt; a duplicate task id or Telegram message id is dropped — no
+   second run, no second reply.
+3. **Only the leader originates tasks:** a task whose `from` is not
+   `LEADER_MUSE_ID` is dropped. Workers never assign to other workers.
+4. **Never forward a task:** `hop` is always 0; a bot never re-posts a
+   task card it received. Workers only answer `[MUSE-RESULT]` /
+   `[MUSE-STATUS]`.
+5. **Rate limit:** at most `MAX_TASKS_PER_MINUTE` new tasks per sending
+   bot per minute (default 5).
 
 ## Hard rule — restart after a VM replacement
 
@@ -367,8 +424,14 @@ re-run `install.sh`.
 - [ ] `python3 -m unittest -v` in `service/`: all tests pass.
 - [ ] Message `/ping` to the real bot: it replies `pong`; `/status` says online.
 - [ ] Leader assigns 1 trial task to a worker (from the Space or
-      `/assign`): the task appears in the queue, the worker claims it
-      exactly once, and the worker's `service/data/inbox.jsonl` has it.
+      `/assign`): the card posted to the group starts with a
+      `/task@<bot_username>` mention, the worker receives it and the
+      worker's `service/data/tasks_received.json` has it exactly once,
+      and `service/data/inbox.jsonl` has it.
+- [ ] Re-send the same task card (same id, same Telegram message id):
+      the worker drops it — no second run, no second reply.
+- [ ] Task card from a bot outside `ALLOWED_BOT_USERNAMES`, and from
+      another worker (`from` is not the leader): the worker drops it.
 - [ ] Worker reports done: the group shows a `[MUSE-RESULT]` card with
       the correct `id` and `status: done`.
 - [ ] Kill the bridge, run `service/ensure_running.sh`: health is fresh

@@ -15,7 +15,24 @@ Required:
 Optional:
     MUSE_NAME          display name shown in status cards
     POLL_SECONDS       long-poll timeout for getUpdates (default 25)
-    QUEUE_BACKEND      ``file`` (default) or ``http``
+    BOT_USERNAME       this bot's username, e.g. ``worker01_bot``.
+                       Required when BOT_TO_BOT_ENABLED=true, so the bridge
+                       can check a /task@mention names it.
+    BOT_TO_BOT_ENABLED ``true`` (default) or ``false``. When false, task
+                       cards from other bots are ignored entirely.
+    ALLOWED_BOT_USERNAMES  comma-separated bot usernames allowed to send
+                       this bot tasks (leader bot first, then workers
+                       that may report). Empty = no bot may send tasks;
+                       human senders are still accepted.
+    PEER_BOT_USERNAMES     comma-separated ``muse_id:bot_username`` pairs,
+                       e.g. ``worker-01:worker01_bot,worker-02:worker02_bot``.
+                       The leader uses this to mention the right bot when
+                       it assigns directly in the group.
+    MAX_TASKS_PER_MINUTE   new tasks accepted per sender bot per minute
+                       (default 5) — loop guard.
+    QUEUE_BACKEND      ``file`` (default) or ``http`` — FALLBACK ONLY now.
+                       Direct bot-to-bot delivery is the primary path;
+                       the queue is used only when BOT_TO_BOT_ENABLED=false.
     QUEUE_URL          http queue endpoint, required when QUEUE_BACKEND=http
     DATA_DIR           where state / queue / logs live (default service/data)
     LEADER_TELEGRAM_USER_IDS  comma-separated Telegram user ids allowed
@@ -38,14 +55,26 @@ class Config:
     leader_muse_id: str
     muse_name: str = ""
     poll_seconds: int = 25
+    bot_username: str = ""
+    bot_to_bot_enabled: bool = True
+    allowed_bot_usernames: tuple[str, ...] = ()
+    peer_bot_usernames: dict[str, str] = None  # muse_id -> bot username
+    max_tasks_per_minute: int = 5
     queue_backend: str = "file"
     queue_url: str = ""
     data_dir: str = ""
     leader_telegram_user_ids: tuple[int, ...] = ()
 
+    def __post_init__(self):
+        if self.peer_bot_usernames is None:
+            self.peer_bot_usernames = {}
+
     @property
     def is_leader(self) -> bool:
         return self.role == "leader"
+
+    def bot_username_for(self, muse_id: str) -> str:
+        return self.peer_bot_usernames.get(muse_id, "")
 
 
 def load_dotenv(path: str) -> None:
@@ -100,6 +129,27 @@ def load_config(env_path: str = "", data_dir: str = "") -> Config:
     user_ids = tuple(
         int(part) for part in raw_ids.split(",") if part.strip().isdigit()
     )
+    bot_to_bot = os.environ.get("BOT_TO_BOT_ENABLED", "true").strip().lower()
+    if bot_to_bot not in ("true", "false", "1", "0", "yes", "no"):
+        raise ValueError(f"BOT_TO_BOT_ENABLED phai la true/false, nhan duoc: {bot_to_bot!r}")
+    bot_to_bot_enabled = bot_to_bot in ("true", "1", "yes")
+    bot_username = os.environ.get("BOT_USERNAME", "").strip().lstrip("@")
+    if bot_to_bot_enabled and not bot_username:
+        raise ValueError(
+            "BOT_TO_BOT_ENABLED=true thi phai co BOT_USERNAME "
+            "(vd worker01_bot) de kiem tra mention /task@bot."
+        )
+    allowed_bots = tuple(
+        part.strip().lstrip("@").lower()
+        for part in os.environ.get("ALLOWED_BOT_USERNAMES", "").split(",")
+        if part.strip()
+    )
+    peers: dict[str, str] = {}
+    for part in os.environ.get("PEER_BOT_USERNAMES", "").split(","):
+        if ":" in part:
+            muse, _, bot = part.partition(":")
+            if muse.strip() and bot.strip():
+                peers[muse.strip().lower()] = bot.strip().lstrip("@")
     return Config(
         muse_id=muse_id,
         role=role,
@@ -108,6 +158,12 @@ def load_config(env_path: str = "", data_dir: str = "") -> Config:
         leader_muse_id=leader_muse_id,
         muse_name=os.environ.get("MUSE_NAME", muse_id).strip(),
         poll_seconds=int(os.environ.get("POLL_SECONDS", "25") or 25),
+        bot_username=bot_username,
+        bot_to_bot_enabled=bot_to_bot_enabled,
+        allowed_bot_usernames=allowed_bots,
+        peer_bot_usernames=peers,
+        max_tasks_per_minute=int(
+            os.environ.get("MAX_TASKS_PER_MINUTE", "5") or 5),
         queue_backend=os.environ.get("QUEUE_BACKEND", "file").strip().lower(),
         queue_url=os.environ.get("QUEUE_URL", "").strip(),
         data_dir=data_dir or os.environ.get("DATA_DIR", "").strip(),
