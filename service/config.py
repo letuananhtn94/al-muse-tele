@@ -90,6 +90,12 @@ class Config:
         return muse_id == self.leader_muse_id or muse_id in self.allowed_assigner_muse_ids
 
     def bot_username_for(self, muse_id: str) -> str:
+        # The bot's OWN username needs no peer entry: a Muse always knows
+        # its own bot. Without this, /assign leader01 sent to the leader
+        # bot itself was refused with "Chua co bot username cho leader01"
+        # even though the username is right there in BOT_USERNAME.
+        if muse_id == self.muse_id:
+            return self.bot_username
         return self.peer_bot_usernames.get(muse_id, "")
 
 

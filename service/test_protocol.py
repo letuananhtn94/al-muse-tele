@@ -169,6 +169,15 @@ class TestBridgeDirect(unittest.TestCase):
             "/assign worker-01 Cat clip | Cat clip 2.", "-100123", 111)
         self.assertIn("Da giao viec", reply or "")
 
+    def test_assign_to_self_without_peer_entry(self):
+        # Own username needs no peer entry: the bot knows its own bot.
+        # (This is the exact failure Le hit: /assign leader01 to the
+        # leader bot was refused for "no bot username for leader01".)
+        self.bridge.config.peer_bot_usernames = {}
+        reply = self.bridge.handle_text(
+            "/assign worker-01 Cat clip | Cat clip 2.", "-100123", 111)
+        self.assertIn("Da giao viec", reply or "")
+
     def test_assign_to_self_by_bot_rejected(self):
         # A bot assigning to itself is still barred (loop guard).
         reply = self.bridge.handle_text(
