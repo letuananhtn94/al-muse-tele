@@ -63,3 +63,44 @@ python3 service/muse_tele_bridge.py --post-result <task_id> done "Da xong: ..."
 ```
 
 Group phải thấy thẻ `[MUSE-RESULT]`.
+
+## 5. Bridge tự khởi động lại khi chết máy / thay máy ảo
+
+Bridge ghi `service/data/health.json` mới mỗi lần poll (~25s).
+Health cũ hơn 120s nghĩa là bridge đã chết. Không ai ngồi canh bridge
+được — nhất là khi máy ảo bị thay: người vận hành không thể tác động
+lên máy của Muse. Vì vậy mỗi Muse phải có 1 cơ chế tự khởi động lại,
+chọn 1 trong 2 tùy máy:
+
+**Máy Linux thường (có systemd user):** `install.sh` đã cài unit
+`al-muse-tele.service` vào `~/.config/systemd/user`. Bật lên:
+
+```sh
+systemctl --user enable --now al-muse-tele.service
+loginctl enable-linger $(whoami)   # de service song qua logout / reboot
+```
+
+Unit có `Restart=always`, `RestartSec=5` — bridge chết thì systemd
+khởi động lại trong vài giây, reboot máy thì tự chạy lại.
+
+**Máy Muse (runtime này — không có user bus, không có cron):**
+`systemctl --user` không chạy được ở đây, `nohup` thì KHÔNG sống qua
+lần thay máy ảo. Cơ chế dùng ở đây là watchdog của Muse: một hook
+kiểm tra `health.json` mỗi 60s, health cũ hơn 180s thì đánh thức agent
+chạy `sh service/ensure_running.sh` để khởi động lại bridge. Hook này
+do runtime quản lý nên tự nó sống qua lần thay máy ảo. Xem script ở
+`~/hooks/scripts/al-muse-tele-bridge-watch.sh` (máy leader).
+
+**Giới hạn thật:** khởi động lại không tức thì — sau khi máy ảo bị thay
+hoặc bridge chết, bridge trở lại trong vòng vài phút (hook phát hiện
+sau tối đa ~3 phút + thời gian agent chạy `ensure_running.sh`), không
+phải vài giây như systemd. Trong khoảng đó task gửi tới sẽ bị trễ, không
+bị mất: thẻ task vẫn nằm trong group/outbox, bridge lên lại sẽ xử lý.
+
+Kiểm tra bằng tay bất cứ lúc nào:
+
+```sh
+sh service/ensure_running.sh   # exit 0 = bridge dang chay, 1 = vua khoi dong lai, 2 = khong khoi dong duoc
+```
+
+Hoặc bấm **Kiểm tra bridge** trong Space của Muse đó.
