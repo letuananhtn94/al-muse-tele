@@ -75,8 +75,25 @@ Dang lam: 9f2c1a7b (60%)
 - `/ping` → `pong`
 - `/status` → trạng thái bridge
 - `/whoami` → `muse_id (role)`
-- `/assign <muse_id> <tieu de> | <noi dung>` — chỉ leader, chỉ khi
-  người gửi có id Telegram nằm trong `LEADER_TELEGRAM_USER_IDS`.
+- `/assign <muse_id> <tieu de> | <noi dung>` — người vận hành (id
+  Telegram trong `LEADER_TELEGRAM_USER_IDS`) nhắn cho bot nào thì bot
+  đó giao việc cho Muse kia. Bot nhận có chấp nhận hay không là do
+  `ALLOWED_ASSIGNER_MUSE_IDS` của bot nhận quyết định, không phải do
+  bot giao.
+
+## Nói chuyện với bot mà không giao việc
+
+Bot không phải AI trò chuyện — nó chỉ hiểu lệnh và thẻ task. Muốn hỏi
+thăm hay kiểm tra mà không giao việc:
+
+- Nhắn riêng (DM) cho bot một tin thường, vd "bot oi, may dang lam gi
+  vay" — bot trả lời ngắn gọn hướng dẫn các lệnh (`/ping`, `/status`,
+  `/whoami`, `/assign`) và nhắc rằng muốn giao việc thì dùng lệnh.
+- Trong group thì tin thường không được trả lời, để khỏi spam group và
+  khỏi tạo vòng lặp trả lời qua lại.
+- Muốn trò chuyện thật, hỏi việc, ra quyết định — nói với chính Muse
+  đó trong khung chat (vd nói với Muse leader ở đây), đừng nói với bot.
+  Bot chỉ là hộp thư + chuông cửa của Muse đó.
 
 ## Cấu hình bot nào được phép giao tiếp bot-to-bot
 
@@ -85,7 +102,8 @@ Trong `service/.env` của từng Muse:
 ```
 BOT_USERNAME=worker01_bot
 BOT_TO_BOT_ENABLED=true
-ALLOWED_BOT_USERNAMES=leader01_bot
+ALLOWED_BOT_USERNAMES=leader01_bot,worker02_bot
+ALLOWED_ASSIGNER_MUSE_IDS=worker-02
 PEER_BOT_USERNAMES=worker-01:worker01_bot,worker-02:worker02_bot
 MAX_TASKS_PER_MINUTE=5
 ```
@@ -95,6 +113,28 @@ MAX_TASKS_PER_MINUTE=5
   bot này; con người vẫn giao được.
 - Chỉ bot trong allowlist mới được gửi task. Bot ngoài allowlist, bot
   lạ, hay chính bot của mình đều bị bỏ qua.
+- `ALLOWED_ASSIGNER_MUSE_IDS` (muse_id, cách nhau bởi dấu phẩy) là danh
+  sách Muse được giao việc CHO bot này. Leader luôn được giao, không
+  cần ghi. Worker ghi ở đây mới được giao việc cho bot này
+  (worker-to-worker). Để trống = chỉ leader được giao. Quy tắc này do
+  bot NHẬN thực thi — bên giao không tự quyết được.
+
+## Worker giao việc cho worker khác
+
+Worker cũng giao việc được, giống leader, với 2 điều kiện:
+
+1. Bot nhận phải có `muse_id` của worker giao trong
+   `ALLOWED_ASSIGNER_MUSE_IDS` của nó (và bot username của worker giao
+   phải có trong `ALLOWED_BOT_USERNAMES` của nó).
+2. Worker giao dùng Space của nó (mục Giao việc) hoặc lệnh `/assign`
+   nhắn cho bot của chính nó. Bridge của worker giao đăng thẻ task lên
+   group kèm mention `/task@<bot_username>` của worker nhận.
+
+Ví dụ: `worker-02` muốn giao cho `worker-01` thì trong `.env` của
+`worker-01` phải có `ALLOWED_ASSIGNER_MUSE_IDS=worker-02` và
+`ALLOWED_BOT_USERNAMES` phải chứa `worker02_bot`. Thiếu 1 trong 2 thì
+thẻ task bị bỏ qua im lặng. Worker không bao giờ được tự giao việc cho
+chính mình — bridge và Space đều chặn.
 
 ## Chống vòng lặp giao nhận task
 
@@ -102,11 +142,15 @@ Theo đúng khuyến nghị chống vòng lặp của Telegram:
 
 1. **Dedup:** lưu task id + Telegram message id trước khi làm. Trùng
    thì bỏ im lặng, không chạy lại, không trả lời lại.
-2. **Chỉ leader được giao:** task có `from` khác leader thì worker bỏ.
-   Worker không bao giờ giao việc cho worker khác.
+2. **Chỉ người được phép mới được giao:** task có `from` không phải
+   leader và không nằm trong `ALLOWED_ASSIGNER_MUSE_IDS` của bot nhận
+   thì bị bỏ. Worker giao cho worker chỉ được khi bot nhận cho phép.
 3. **Không forward task:** `hop` luôn 0, bot không bao giờ đăng lại
-   thẻ task đã nhận. Worker chỉ trả `[MUSE-RESULT]` / `[MUSE-STATUS]`,
-   không bao giờ trả `[MUSE-TASK]`.
+   thẻ task đã nhận. Bot chỉ trả `[MUSE-RESULT]` / `[MUSE-STATUS]`,
+   không bao giờ trả `[MUSE-TASK]` — trừ khi nó là người giao việc
+   (lệnh `/assign` hoặc Space Giao việc tạo thẻ mới, `hop` vẫn là 0).
+   Đặc biệt: worker A giao cho worker B, B KHÔNG được giao lại cùng
+   task đó cho A hay cho worker khác — B chỉ làm và báo kết quả.
 4. **Rate limit:** tối đa `MAX_TASKS_PER_MINUTE` task mới mỗi bot gửi
    mỗi phút (mặc định 5). Quá thì bỏ và ghi log.
 5. **Bỏ tin của chính mình:** bot không xử lý tin do chính nó gửi.

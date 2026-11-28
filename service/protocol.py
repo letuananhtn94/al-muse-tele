@@ -39,9 +39,12 @@ Loop prevention (also required by Telegram's own loop-prevention notes):
   * ``hop`` is 0 on the original card and never increases — a bot never
     forwards / re-posts a task it received. Workers only answer with
     [MUSE-RESULT] / [MUSE-STATUS], never with [MUSE-TASK].
-  * Only the leader (``from`` == LEADER_MUSE_ID) or a human (Le) may
-    originate a task. A worker that receives a task from another worker
-    drops it.
+  * Only the leader (``from`` == LEADER_MUSE_ID), a human (Le), or a
+    Muse in the receiving bot's ALLOWED_ASSIGNER_MUSE_IDS may originate
+    a task. A worker that receives a task from a worker NOT in its
+    allowlist drops it. A worker in the allowlist may assign work to
+    another worker (worker-to-worker); the receiving bot enforces the
+    list, the sender does not decide it.
   * Every receiver saves the task id + Telegram message id first
     (see received.py) and drops any repeat. A duplicate never gets a
     second run and never gets a second reply.

@@ -50,7 +50,9 @@ Khi người dùng gửi link repo này và yêu cầu cài/dựng AL Muse Tele:
     (bot username, vd `worker01_bot`), group chat id.
   - Hiện và cho chỉnh: `BOT_TO_BOT_ENABLED` (bật/tắt giao tiếp bot-to-bot),
     `ALLOWED_BOT_USERNAMES` (danh sách bot được phép giao việc cho bot này,
-    nhập theo username, cách nhau bởi dấu phẩy).
+    nhập theo username, cách nhau bởi dấu phẩy),
+    `ALLOWED_ASSIGNER_MUSE_IDS` (danh sách muse_id được giao việc cho bot
+    này, cách nhau bởi dấu phẩy; leader luôn được giao, không cần ghi).
   - Token bot **không bao giờ hiện lại đầy đủ** — chỉ hiện dạng đã che
     (vd `1234...ABCD`). Ô nhập token là ô mật khẩu.
   - Nút: `Kiểm tra bridge` (chạy `service/ensure_running.sh`, hiện trạng
@@ -60,11 +62,15 @@ Khi người dùng gửi link repo này và yêu cầu cài/dựng AL Muse Tele:
   - Trạng thái trống, nguyên văn: `Chưa có nhiệm vụ nào cho bạn.`
   - Mỗi nhiệm vụ gồm: id, tiêu đề, người giao, độ ưu tiên, hạn, trạng thái,
     và các nút `Báo đang làm`, `Báo xong`, `Báo lỗi`.
-- Mục 3, tiêu đề (chỉ hiện với leader): `Giao việc`
-  - Form: chọn worker (từ danh sách peer), tiêu đề, nội dung, độ ưu tiên,
-    hạn — và nút `Giao việc`.
-  - Worker mở Space thì mục này không hiện form giao việc, chỉ hiện dòng:
-    `Chỉ leader mới giao việc được.`
+- Mục 3, tiêu đề: `Giao việc`
+  - Form: chọn peer (từ danh sách peer), tiêu đề, nội dung, độ ưu tiên,
+    hạn — và nút `Giao việc`. Cả leader và worker đều giao việc được:
+    leader giao cho worker, worker giao cho worker khác.
+  - Không được chọn chính mình làm người nhận — Space chặn tự giao việc
+    cho chính mình. Nếu peer chưa có bot username thì báo rõ và không
+    cho giao, vì thiếu mention thì bot nhận có thể không nhận được thẻ.
+  - Việc bot nhận có chấp nhận hay không là do `ALLOWED_ASSIGNER_MUSE_IDS`
+    của bot nhận quyết định; Space vẫn ghi thẻ và báo rõ kết quả gửi.
 - Mục 4, tiêu đề: `Nhật ký group`
   - Hiện các thẻ task / kết quả / trạng thái gần nhất đã gửi lên group,
     mới nhất lên đầu. Trạng thái trống: `Chưa có gì gửi lên group.`
@@ -90,7 +96,8 @@ Code trong `service/` là bản tham chiếu và là bản phải cài. Space
 - `service/config.py` — đọc `service/.env`, kiểm tra `MUSE_ID`,
   `ROLE`, `BOT_TOKEN`, `BOT_USERNAME`, `GROUP_CHAT_ID`,
   `LEADER_MUSE_ID`, `BOT_TO_BOT_ENABLED`, `ALLOWED_BOT_USERNAMES`,
-  `PEER_BOT_USERNAMES`, `MAX_TASKS_PER_MINUTE`.
+  `ALLOWED_ASSIGNER_MUSE_IDS`, `PEER_BOT_USERNAMES`,
+  `MAX_TASKS_PER_MINUTE`.
 - `service/received.py` — lưu task đã nhận vào
   `data/tasks_received.json`, dedup theo task id + Telegram message id,
   rate limit theo bot gửi.
@@ -174,13 +181,18 @@ Chống vòng lặp — Space và service đều phải giữ:
    `ALLOWED_BOT_USERNAMES` mới được giao việc cho bot này. Bot ngoài
    danh sách, bot lạ, hay chính bot của mình đều bị bỏ qua im lặng.
    `BOT_TO_BOT_ENABLED=false` thì bỏ qua toàn bộ tin nhắn từ bot khác.
-2. **Mỗi Muse tự lưu task đã nhận:** ghi vào
+2. **Cấu hình Muse được phép giao:** chỉ leader và các muse_id trong
+   `ALLOWED_ASSIGNER_MUSE_IDS` của bot nhận mới được giao việc cho bot
+   đó (worker-to-worker). Worker không có trong danh sách thì thẻ task
+   của nó bị bỏ qua. Bot nhận thực thi quy tắc này.
+3. **Mỗi Muse tự lưu task đã nhận:** ghi vào
    `data/tasks_received.json` ngay khi nhận; trùng task id hoặc trùng
    Telegram message id thì bỏ, không chạy lại, không trả lời lại.
-3. **Chỉ leader được giao việc:** task có `from` khác `LEADER_MUSE_ID`
-   thì worker bỏ. Worker không bao giờ giao việc cho worker khác.
-4. **Không forward task:** `hop` luôn 0, bot không bao giờ đăng lại thẻ
-   task đã nhận. Worker chỉ trả `[MUSE-RESULT]` / `[MUSE-STATUS]`.
+4. **Không tự giao cho mình:** bot giao việc cho chính `muse_id` của
+   nó thì bị chặn ở cả bridge và Space.
+5. **Không forward task:** `hop` luôn 0, bot không bao giờ đăng lại thẻ
+   task đã nhận. Bot chỉ trả `[MUSE-RESULT]` / `[MUSE-STATUS]`, trừ
+   khi nó tạo thẻ task mới bằng lệnh `/assign` hoặc Space Giao việc.
 5. **Rate limit:** tối đa `MAX_TASKS_PER_MINUTE` task mới mỗi bot gửi
    mỗi phút (mặc định 5).
 
@@ -226,7 +238,13 @@ phải sống lại mà không cần người dùng cài lại từ đầu:
 - [ ] Gửi lại cùng thẻ task lần nữa (cùng id, cùng Telegram message id):
       worker bỏ qua, không chạy lại, không trả lời lại.
 - [ ] Thử gửi thẻ task từ bot không có trong `ALLOWED_BOT_USERNAMES`,
-      và từ worker khác (`from` không phải leader): worker bỏ qua.
+      và từ worker khác không có trong `ALLOWED_ASSIGNER_MUSE_IDS`:
+      worker bỏ qua.
+- [ ] Worker giao việc cho worker khác (từ Space hoặc `/assign`): khi
+      worker giao có trong `ALLOWED_ASSIGNER_MUSE_IDS` của worker nhận
+      thì nhận được; khi không có trong danh sách thì bị bỏ qua.
+- [ ] Nhắn tin thường cho bot trong DM: bot trả lời hướng dẫn ngắn gọn;
+      nhắn tin thường trong group: bot không trả lời.
 - [ ] Worker báo xong: group thấy thẻ `[MUSE-RESULT]` với đúng `id`
       và `status: done`.
 - [ ] Kill bridge rồi chạy `service/ensure_running.sh`: health tươi trở
@@ -296,8 +314,10 @@ Vietnamese UI:
   ("One Telegram group, many Muses — the leader assigns work, workers report results.")
 - Section `Muse của tôi` ("My Muse"): `MUSE_ID`, role (`leader`/`worker`),
   bot name and bot username (e.g. `worker01_bot`), group chat id, plus
-  editable `BOT_TO_BOT_ENABLED` and `ALLOWED_BOT_USERNAMES` (comma-separated
-  bot usernames allowed to assign work to this bot). The bot token is NEVER
+  editable `BOT_TO_BOT_ENABLED`, `ALLOWED_BOT_USERNAMES` (comma-separated
+  bot usernames allowed to assign work to this bot), and
+  `ALLOWED_ASSIGNER_MUSE_IDS` (comma-separated muse_ids allowed to assign
+  work to this bot; the leader is always allowed). The bot token is NEVER
   shown in full — only masked (e.g. `1234...ABCD`). Button: `Kiểm tra bridge`
   ("Check bridge", runs `service/ensure_running.sh` and shows the real status
   from `data/health.json`).
@@ -305,10 +325,11 @@ Vietnamese UI:
   `Chưa có nhiệm vụ nào cho bạn.` ("No tasks for you yet.") Each task:
   id, title, assigner, priority, deadline, status, buttons `Báo đang làm`
   ("Report progress"), `Báo xong` ("Report done"), `Báo lỗi` ("Report failure").
-- Section `Giao việc` ("Assign work", leader only): form picking a
-  worker, title, body, priority, deadline, button `Giao việc`
-  ("Assign"). Workers see only: `Chỉ leader mới giao việc được.`
-  ("Only the leader can assign work.")
+- Section `Giao việc` ("Assign work"): form picking a peer, title,
+  body, priority, deadline, button `Giao việc` ("Assign"). Both the
+  leader and workers can assign work: leader to workers, worker to
+  worker. Assigning to oneself is blocked; a peer without a bot username
+  is reported clearly and cannot be assigned to.
 - Section `Nhật ký group` ("Group log"): newest task / result / status
   cards first. Empty state: `Chưa có gì gửi lên group.`
   ("Nothing posted to the group yet.")
@@ -325,7 +346,8 @@ Vietnamese UI:
 - `service/protocol.py` — formats/parses `[MUSE-TASK]`,
   `[MUSE-RESULT]`, `[MUSE-STATUS]` cards (see `docs/PROTOCOL.md`).
 - `service/config.py` (incl. `BOT_USERNAME`, `BOT_TO_BOT_ENABLED`,
-  `ALLOWED_BOT_USERNAMES`, `PEER_BOT_USERNAMES`, `MAX_TASKS_PER_MINUTE`),
+  `ALLOWED_BOT_USERNAMES`, `ALLOWED_ASSIGNER_MUSE_IDS`,
+  `PEER_BOT_USERNAMES`, `MAX_TASKS_PER_MINUTE`),
   `service/queue.py` (fallback only), `service/received.py` (received-task
   store + dedup + rate limit), `service/test_protocol.py`,
   `service/.env.example`, `service/al-muse-tele.service`,
@@ -382,14 +404,19 @@ Loop prevention — both Space and service must enforce it:
 1. **Allowlist:** only bots in `ALLOWED_BOT_USERNAMES` may assign work
    to this bot. Others, strangers, and the bot itself are dropped silently.
    `BOT_TO_BOT_ENABLED=false` drops all messages from other bots.
-2. **Each Muse saves received tasks:** to `data/tasks_received.json` on
+2. **Assigner allowlist:** only the leader and muse_ids in the receiving
+   bot's `ALLOWED_ASSIGNER_MUSE_IDS` may assign work to it
+   (worker-to-worker). A worker outside the list has its task cards dropped;
+   the receiving bot enforces this.
+3. **Each Muse saves received tasks:** to `data/tasks_received.json` on
    receipt; a duplicate task id or Telegram message id is dropped — no
    second run, no second reply.
-3. **Only the leader originates tasks:** a task whose `from` is not
-   `LEADER_MUSE_ID` is dropped. Workers never assign to other workers.
-4. **Never forward a task:** `hop` is always 0; a bot never re-posts a
-   task card it received. Workers only answer `[MUSE-RESULT]` /
-   `[MUSE-STATUS]`.
+4. **Never assign to oneself:** assigning to one's own `muse_id` is blocked
+   in both bridge and Space.
+5. **Never forward a task:** `hop` is always 0; a bot never re-posts a
+   task card it received. Bots only answer `[MUSE-RESULT]` /
+   `[MUSE-STATUS]`, except when creating a new task via `/assign` or the
+   Space Assign section.
 5. **Rate limit:** at most `MAX_TASKS_PER_MINUTE` new tasks per sending
    bot per minute (default 5).
 
@@ -431,7 +458,12 @@ re-run `install.sh`.
 - [ ] Re-send the same task card (same id, same Telegram message id):
       the worker drops it — no second run, no second reply.
 - [ ] Task card from a bot outside `ALLOWED_BOT_USERNAMES`, and from
-      another worker (`from` is not the leader): the worker drops it.
+      another worker outside `ALLOWED_ASSIGNER_MUSE_IDS`: the worker drops it.
+- [ ] Worker assigns work to another worker (Space or `/assign`): accepted
+      when the assigning worker is in the receiving worker's
+      `ALLOWED_ASSIGNER_MUSE_IDS`, dropped when it is not.
+- [ ] Plain message to the bot in a DM: the bot answers with short guidance;
+      plain message in the group: the bot does not reply.
 - [ ] Worker reports done: the group shows a `[MUSE-RESULT]` card with
       the correct `id` and `status: done`.
 - [ ] Kill the bridge, run `service/ensure_running.sh`: health is fresh

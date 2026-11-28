@@ -1,6 +1,7 @@
-"""Offline tests for protocol.py + queue.py + received.py.
+"""Offline tests for protocol.py + queue.py + received.py + bridge.
 Run: python3 -m unittest -v"""
 
+import os
 import sys
 import tempfile
 import unittest
@@ -95,6 +96,87 @@ class TestReceived(unittest.TestCase):
         self.assertTrue(limiter.allow("leader01_bot", now=1001.0))
         self.assertFalse(limiter.allow("leader01_bot", now=1002.0))
         self.assertTrue(limiter.allow("leader01_bot", now=1061.0))
+
+
+class TestBridgeDirect(unittest.TestCase):
+    """Worker-to-worker assignment + DM chat, offline (no network)."""
+
+    def setUp(self):
+        self._old_env = dict(os.environ)
+        self._tmp = tempfile.TemporaryDirectory()
+        os.environ.update({
+            "MUSE_ID": "worker-01",
+            "MUSE_NAME": "Worker 01",
+            "ROLE": "worker",
+            "BOT_TOKEN": "dummy:token",
+            "BOT_USERNAME": "worker01_bot",
+            "GROUP_CHAT_ID": "-100123",
+            "LEADER_MUSE_ID": "leader-01",
+            "BOT_TO_BOT_ENABLED": "true",
+            "ALLOWED_BOT_USERNAMES": "leader01_bot,worker02_bot,worker03_bot",
+            "ALLOWED_ASSIGNER_MUSE_IDS": "worker-02",
+            "PEER_BOT_USERNAMES": "worker-02:worker02_bot,worker-03:worker03_bot",
+            "LEADER_TELEGRAM_USER_IDS": "111",
+            "DATA_DIR": self._tmp.name,
+        })
+        from muse_tele_bridge import Bridge
+        self.bridge = Bridge(env_path="/dev/null")
+
+    def tearDown(self):
+        os.environ.clear()
+        os.environ.update(self._old_env)
+        self._tmp.cleanup()
+
+    def _card(self, task_id, from_muse, target_bot="worker01_bot"):
+        return format_task(task_id=task_id, to="worker-01",
+                           from_muse=from_muse, title="Viec",
+                           body="Lam gi do.", target_bot_username=target_bot)
+
+    def test_worker_to_worker_allowed(self):
+        reply = self.bridge.handle_text(
+            self._card("a1b2c3d4", "worker-02"), "-100123", 999,
+            sender_is_bot=True, sender_bot_username="worker02_bot",
+            telegram_message_id=201)
+        self.assertIn("Da nhan viec a1b2c3d4", reply or "")
+
+    def test_worker_to_worker_not_in_assigner_list(self):
+        reply = self.bridge.handle_text(
+            self._card("a1b2c3d4", "worker-03"), "-100123", 999,
+            sender_is_bot=True, sender_bot_username="worker03_bot",
+            telegram_message_id=202)
+        self.assertIsNone(reply)
+
+    def test_self_assign_dropped(self):
+        reply = self.bridge.handle_text(
+            self._card("a1b2c3d4", "worker-01"), "-100123", 999,
+            sender_is_bot=True, sender_bot_username="worker01_bot",
+            telegram_message_id=203)
+        self.assertIsNone(reply)
+
+    def test_worker_can_assign_via_slash_assign(self):
+        reply = self.bridge.handle_text(
+            "/assign worker-02 Cat clip | Cat clip 2.", "-100123", 111)
+        self.assertIn("Da giao viec", reply or "")
+
+    def test_assign_from_stranger_rejected(self):
+        reply = self.bridge.handle_text(
+            "/assign worker-02 Cat clip | Cat clip 2.", "-100123", 999)
+        self.assertEqual(reply, "Ban khong co quyen giao viec.")
+
+    def test_assign_to_self_rejected(self):
+        reply = self.bridge.handle_text(
+            "/assign worker-01 Cat clip | Cat clip 2.", "-100123", 111)
+        self.assertIn("Khong tu giao viec", reply or "")
+
+    def test_plain_dm_gets_help_reply(self):
+        reply = self.bridge.handle_text(
+            "bot oi, may dang lam gi vay", "-100123", 111, is_private=True)
+        self.assertIn("/ping", reply or "")
+
+    def test_plain_group_message_gets_no_reply(self):
+        reply = self.bridge.handle_text(
+            "bot oi, may dang lam gi vay", "-100123", 111, is_private=False)
+        self.assertIsNone(reply)
 
 
 if __name__ == "__main__":

@@ -142,15 +142,22 @@ class Bridge:
     def handle_text(self, text: str, chat_id: str, sender_id: int,
                     *, sender_is_bot: bool = False,
                     sender_bot_username: str = "",
-                    telegram_message_id: int = 0) -> str | None:
+                    telegram_message_id: int = 0,
+                    is_private: bool = False) -> str | None:
         """Return a reply to send, or None. Pure logic, no network.
 
         Loop guards for bot senders, in order: bot-to-bot must be enabled,
         sender bot must be allowlisted, sender must not be this bot itself,
         mention (when present) must name this bot, hop must be 0, the task
-        must come from the leader, and the task must not be a duplicate.
+        must come from the leader or from a muse_id in
+        ALLOWED_ASSIGNER_MUSE_IDS (worker-to-worker), it must not be
+        self-assignment, and the task must not be a duplicate.
         Any failure drops the message silently — replying to a bad task
         card is itself a loop risk.
+
+        Talking without assigning: plain text in a private DM gets a short
+        help reply. Plain text in the group gets no reply, so the group
+        is never spammed and no reply loop can start.
         """
         text = (text or "").strip()
         if text in ("/start", "/help"):
@@ -158,9 +165,12 @@ class Bridge:
                 f"Toi la {self.config.muse_name} ({self.config.muse_id}, "
                 f"vai tro {self.config.role}).\n"
                 "Lenh: /ping /status /whoami\n"
-                "Leader giao viec bang: /assign <muse_id> <tieu de> | <noi dung>\n"
+                "Giao viec bang: /assign <muse_id> <tieu de> | <noi dung>\n"
                 "Nhan viec truc tiep bot-to-bot trong group (/task@bot), "
-                "hoac DM thang cho bot nay."
+                "hoac DM thang cho bot nay.\n"
+                "Noi chuyen khong giao viec: cu nhan tin thuong cho toi "
+                "trong DM, toi tra loi huong dan. Trong group thi toi chi "
+                "tra loi lenh va the task."
             )
         if text == "/ping":
             return "pong"
@@ -187,14 +197,19 @@ class Bridge:
                 if task["hop"] > MAX_HOPS:
                     self._log(f"bo task {task['id']}: hop={task['hop']} > {MAX_HOPS}")
                     return None
-                if task["from"] != self.config.leader_muse_id:
-                    self._log(f"bo task {task['id']}: from={task['from']} khong phai leader")
+                if task["from"] == self.config.muse_id:
+                    self._log(f"bo task {task['id']}: tu giao cho chinh minh")
+                    return None
+                if not self.config.can_assign_from(task["from"]):
+                    self._log(f"bo task {task['id']}: from={task['from']} khong co trong danh sach duoc giao viec")
                     return None
                 if not self.rate_limiter.allow(f"bot:{sender_bot}"):
                     self._log(f"bo task {task['id']}: qua gioi han toc do tu {sender_bot}")
                     return None
             # Human senders (Le) may assign directly; workers still only
             # accept tasks whose origin is the leader or the human.
+            if task["from"] == self.config.muse_id:
+                return None  # tu giao cho chinh minh
             record = new_task_record(task_id=task["id"], to=task["to"],
                                      from_muse=task["from"], title=task["title"],
                                      body=task["body"], priority=task["priority"],
@@ -208,20 +223,35 @@ class Bridge:
             return f"Da nhan viec {task['id']}: {task['title']}"
         if text.startswith("/assign "):
             return self._handle_assign(text, sender_id)
+        if is_private and not sender_is_bot and text and not text.startswith("/"):
+            # Talk without assigning: only in a private DM, never in the
+            # group — otherwise every group message would get a reply.
+            return (
+                f"Toi la {self.config.muse_name} ({self.config.muse_id}, "
+                f"vai tro {self.config.role}). Toi khong tro chuyen tu do "
+                "duoc — toi chi nhan lenh va the task.\n"
+                "Thu: /ping (kiem tra bot song khong), /status (xem bridge), "
+                "/whoami (xem toi la ai).\n"
+                "Muon giao viec: /assign <muse_id> <tieu de> | <noi dung>, "
+                "hoac noi voi Muse cua toi trong khung chat."
+            )
         return None
 
     def _handle_assign(self, text: str, sender_id: int) -> str:
-        if not self.config.is_leader:
-            return "Chi leader moi giao viec duoc. Toi la worker."
+        # /assign may be issued by the human operator (Le) to ANY bot —
+        # leader or worker. Whether the target bot actually accepts the
+        # task is decided by THAT bot's ALLOWED_ASSIGNER_MUSE_IDS, not here.
         if not self.config.leader_telegram_user_ids:
             return ("Chua cau hinh LEADER_TELEGRAM_USER_IDS nen khong giao "
-                    "viec qua Telegram duoc. Giao viec tu Space cua leader.")
+                    "viec qua Telegram duoc. Giao viec tu Space.")
         if sender_id not in self.config.leader_telegram_user_ids:
             return "Ban khong co quyen giao viec."
         rest = text[len("/assign "):].strip()
         try:
             target, _, payload = rest.partition(" ")
             target = validate_muse_id(target)
+            if target == self.config.muse_id:
+                return "Khong tu giao viec cho chinh minh."
             title, _, body = payload.partition("|")
             title, body = title.strip(), body.strip()
             if not title or not body:
@@ -231,9 +261,15 @@ class Bridge:
         task = new_task_record(task_id=new_task_id(), to=target,
                                from_muse=self.config.muse_id,
                                title=title, body=body)
-        # Direct delivery: mention the worker's bot in the group card.
-        # The queue add below is only the fallback record.
+        # Direct delivery: mention the target bot in the group card.
+        # Without a bot username there is no mention, so the target bot
+        # may never receive the card — refuse clearly instead of
+        # silently creating an undeliverable task.
         task["target_bot_username"] = self.config.bot_username_for(target)
+        if self.config.bot_to_bot_enabled and not task["target_bot_username"]:
+            return (f"Chua co bot username cho {target} — them peer "
+                    f"{target} (kem bot username) truoc roi giao lai.")
+        # The queue add below is only the fallback record.
         if hasattr(self.queue, "add"):
             self.queue.add(task)
         self._append_jsonl("outbox.jsonl", {"kind": "task", **task})
@@ -280,7 +316,8 @@ class Bridge:
                 text, chat_id, sender_id,
                 sender_is_bot=bool(sender.get("is_bot")),
                 sender_bot_username=sender.get("username", ""),
-                telegram_message_id=message.get("message_id", 0))
+                telegram_message_id=message.get("message_id", 0),
+                is_private=(message.get("chat") or {}).get("type") == "private")
             if reply and chat_id:
                 try:
                     self.client.send_message(chat_id, reply)

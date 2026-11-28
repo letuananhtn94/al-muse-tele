@@ -24,6 +24,15 @@ Optional:
                        this bot tasks (leader bot first, then workers
                        that may report). Empty = no bot may send tasks;
                        human senders are still accepted.
+    ALLOWED_ASSIGNER_MUSE_IDS  comma-separated muse_ids allowed to assign
+                       work TO this bot, e.g. ``worker-01,worker-02``.
+                       The leader is always allowed, even if not listed.
+                       A worker in this list may assign work to this bot
+                       (worker-to-worker); a worker NOT in this list has
+                       its task cards dropped. Empty = only the leader
+                       may assign. This is the per-bot allowlist the
+                       receiving bot enforces — the sending side does not
+                       decide who may assign.
     PEER_BOT_USERNAMES     comma-separated ``muse_id:bot_username`` pairs,
                        e.g. ``worker-01:worker01_bot,worker-02:worker02_bot``.
                        The leader uses this to mention the right bot when
@@ -58,6 +67,7 @@ class Config:
     bot_username: str = ""
     bot_to_bot_enabled: bool = True
     allowed_bot_usernames: tuple[str, ...] = ()
+    allowed_assigner_muse_ids: tuple[str, ...] = ()
     peer_bot_usernames: dict[str, str] = None  # muse_id -> bot username
     max_tasks_per_minute: int = 5
     queue_backend: str = "file"
@@ -72,6 +82,12 @@ class Config:
     @property
     def is_leader(self) -> bool:
         return self.role == "leader"
+
+    def can_assign_from(self, muse_id: str) -> bool:
+        """May this muse_id originate a task for this bot? Leader always;
+        otherwise only muse_ids in ALLOWED_ASSIGNER_MUSE_IDS."""
+        muse_id = (muse_id or "").strip().lower()
+        return muse_id == self.leader_muse_id or muse_id in self.allowed_assigner_muse_ids
 
     def bot_username_for(self, muse_id: str) -> str:
         return self.peer_bot_usernames.get(muse_id, "")
@@ -144,6 +160,11 @@ def load_config(env_path: str = "", data_dir: str = "") -> Config:
         for part in os.environ.get("ALLOWED_BOT_USERNAMES", "").split(",")
         if part.strip()
     )
+    allowed_assigners = tuple(
+        part.strip().lower()
+        for part in os.environ.get("ALLOWED_ASSIGNER_MUSE_IDS", "").split(",")
+        if part.strip()
+    )
     peers: dict[str, str] = {}
     for part in os.environ.get("PEER_BOT_USERNAMES", "").split(","):
         if ":" in part:
@@ -161,6 +182,7 @@ def load_config(env_path: str = "", data_dir: str = "") -> Config:
         bot_username=bot_username,
         bot_to_bot_enabled=bot_to_bot_enabled,
         allowed_bot_usernames=allowed_bots,
+        allowed_assigner_muse_ids=allowed_assigners,
         peer_bot_usernames=peers,
         max_tasks_per_minute=int(
             os.environ.get("MAX_TASKS_PER_MINUTE", "5") or 5),

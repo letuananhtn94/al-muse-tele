@@ -45,10 +45,16 @@ lại khi máy ảo của Muse bị thay thế.
   Privacy Mode, cho mọi bot làm admin trong group (Bot API 10.0+).
   Thẻ task luôn có dòng mention `/task@worker01_bot` ở đầu. Mỗi Muse
   tự lưu task đã nhận vào `data/tasks_received.json` để tránh nhận
-  trùng; chỉ bot trong `ALLOWED_BOT_USERNAMES` mới được giao việc,
-  chỉ leader được giao việc, worker không bao giờ forward lại task —
-  xem `docs/PROTOCOL.md`. Queue chỉ còn là fallback khi tắt
-  bot-to-bot.
+  trùng; chỉ bot trong `ALLOWED_BOT_USERNAMES` mới được giao việc.
+  Leader luôn được giao việc; worker cũng giao việc cho worker khác
+  được khi có tên trong `ALLOWED_ASSIGNER_MUSE_IDS` của bot nhận
+  (các muse_id cách nhau bởi dấu phẩy). Worker không bao giờ forward
+  lại task, không tự giao cho chính mình — xem `docs/PROTOCOL.md`.
+  Queue chỉ còn là fallback khi tắt bot-to-bot.
+- **Nói chuyện với bot mà không giao việc:** bot không trò chuyện tự do.
+  Nhắn tin thường trong DM thì bot trả lời hướng dẫn ngắn gọn; trong
+  group thì tin thường không được trả lời. Muốn trò chuyện thật thì nói
+  với chính Muse đó trong khung chat.
 - Service chạy bằng systemd user + script `ensure_running.sh`. Chỉ bật
   systemd thôi chưa đủ để khẳng định tự khởi động lại được sau khi thay
   máy ảo — phải kiểm chứng theo mục Kiểm chứng trong `SKILL.md`.
@@ -92,10 +98,16 @@ Muse's own machine and restarts itself when that Muse's VM is replaced.
   (Bot API 10.0+). Task cards start with a `/task@worker01_bot`
   mention line. Each Muse saves received tasks to
   `data/tasks_received.json` to avoid duplicates; only bots in
-  `ALLOWED_BOT_USERNAMES` may assign work, only the leader may
-  originate tasks, and workers never forward a task — see
-  `docs/PROTOCOL.md`. The queue is only a fallback when bot-to-bot
-  is disabled.
+  `ALLOWED_BOT_USERNAMES` may assign work. The leader may always
+  originate tasks; a worker may assign work to another worker when
+  listed in the receiving bot's `ALLOWED_ASSIGNER_MUSE_IDS`
+  (comma-separated muse_ids). Workers never forward a task and never
+  assign to themselves — see `docs/PROTOCOL.md`. The queue is only a
+  fallback when bot-to-bot is disabled.
+- **Talking to a bot without assigning work:** bots do not free-chat.
+  A plain message in a DM gets a short guidance reply; plain messages
+  in the group get no reply. Real conversation happens with the Muse
+  itself, in chat.
 - The service runs via a systemd user unit plus `ensure_running.sh`.
   Enabling systemd alone does not prove it restarts after a VM
   replacement — verify per the Verification section in `SKILL.md`.
