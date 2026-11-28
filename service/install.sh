@@ -19,7 +19,7 @@ chmod 600 "$DIR/.env"
 mkdir -p "$DIR/data"
 
 python3 "$DIR/muse_tele_bridge.py" --self-test
-python3 -m py_compile "$DIR/muse_tele_bridge.py" "$DIR/protocol.py" "$DIR/config.py" "$DIR/queue.py"
+python3 -m py_compile "$DIR/muse_tele_bridge.py" "$DIR/protocol.py" "$DIR/config.py" "$DIR/queue.py" "$DIR/received.py"
 python3 -m unittest -v 2>&1 | tail -5
 
 UNIT_DIR="$HOME/.config/systemd/user"

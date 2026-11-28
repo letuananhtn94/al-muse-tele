@@ -4,6 +4,12 @@
 # Tra ve 0 neu bridge dang chay, 1 neu vua khoi dong lai, 2 neu khong khoi dong duoc.
 set -u
 DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+# Thu muc data/ co the chua co (vd sau khi thay may ao, hoac sau khi
+# don dep test) — phai tao truoc khi ghi bridge.log, neu khong lenh
+# nohup ... >> data/bridge.log se chet ngay voi loi
+# "cannot create .../bridge.log: Directory nonexistent" va bridge
+# khong bao gio khoi dong duoc.
+mkdir -p "$DIR/data"
 HEALTH="$DIR/data/health.json"
 NOW=$(date +%s)
 
