@@ -19,7 +19,14 @@ is_fresh() {
   [ $((NOW - TS)) -lt 120 ]
 }
 
-if is_fresh; then
+# Chi tin health khi co tien trinh bridge that su song: health moi van
+# co the la file cu de lai sau khi bridge vua chet (vd vua kill xong) —
+# chi nhin health thi se bao "dang chay" trong khi khong con tien trinh nao.
+is_running() {
+  pgrep -f "muse_tele_bridge.py" >/dev/null 2>&1
+}
+
+if is_fresh && is_running; then
   echo "bridge dang chay (health moi $((NOW - $(python3 -c "import json; print(json.load(open('$HEALTH')).get('checked_at',0))"))) giay truoc)"
   exit 0
 fi
@@ -27,11 +34,11 @@ fi
 echo "bridge khong tuoi / khong co health — khoi dong lai..."
 if command -v systemctl >/dev/null && systemctl --user restart al-muse-tele.service 2>/dev/null; then
   sleep 5
-  is_fresh && { echo "da khoi dong lai bang systemd"; exit 1; }
+  is_fresh && is_running && { echo "da khoi dong lai bang systemd"; exit 1; }
 fi
 # Fallback: chay nen truc tiep (se mat khi VM doi, nhung cuu duoc phien nay).
 nohup python3 "$DIR/muse_tele_bridge.py" >> "$DIR/data/bridge.log" 2>&1 &
 sleep 5
-is_fresh && { echo "da khoi dong lai bang nohup (PID $!)"; exit 1; }
+is_fresh && is_running && { echo "da khoi dong lai bang nohup (PID $!)"; exit 1; }
 echo "KHONG khoi dong duoc bridge — xem $DIR/data/bridge.log"
 exit 2
