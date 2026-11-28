@@ -115,8 +115,10 @@ class Bridge:
                                    encoding="utf-8")
 
     def _log(self, message: str) -> None:
+        # Write each line EXACTLY ONCE. The old version printed to stdout
+        # (redirected to bridge.log by nohup) AND appended to the file,
+        # so every line appeared twice and one real event looked like two.
         line = f"{time.strftime('%Y-%m-%d %H:%M:%S')} {message}"
-        print(line, flush=True)
         with open(self.data_dir / "bridge.log", "a", encoding="utf-8") as fh:
             fh.write(line + "\n")
 
@@ -275,22 +277,26 @@ class Bridge:
                         return ""  # lenh cho bot khac, khong phai minh
         return text
 
-    def _send_with_retry(self, chat_id: str, text: str, tries: int = 3) -> bool:
-        """Send a reply, retrying transient Telegram disconnects.
+    def _send_reply(self, chat_id: str, text: str) -> bool:
+        """Send a reply exactly ONCE — never retry a send.
 
-        The link from this VM to Telegram drops connections often
-        ("Remote end closed connection"), and a reply sent once and lost
-        used to vanish silently. Retry a few times before giving up.
+        The link from this VM to Telegram often drops the RESPONSE
+        ("Remote end closed connection without response") AFTER Telegram
+        already delivered the message. Retrying then sends a DUPLICATE:
+        that is exactly how /status and /ping got answered twice on
+        2026-11-29 (first attempt "failed" in the log, but its message
+        had arrived; the retry delivered a second copy). Telegram's
+        sendMessage has no idempotency key, so a lost response cannot
+        be told apart from a lost request — and a duplicate reply is
+        worse than a rare missing one, which the user can simply
+        re-trigger by sending the command again.
         """
-        for attempt in range(1, tries + 1):
-            try:
-                self.client.send_message(chat_id, text)
-                return True
-            except Exception as exc:
-                self._log(f"gui reply loi (lan {attempt}/{tries}): {exc}")
-                if attempt < tries:
-                    time.sleep(2)
-        return False
+        try:
+            self.client.send_message(chat_id, text)
+            return True
+        except Exception as exc:
+            self._log(f"gui reply loi (chi gui 1 lan, khong thu lai): {exc}")
+            return False
 
     def _handle_assign(self, text: str, sender_id: int,
                        sender_is_bot: bool = False) -> str:
@@ -379,7 +385,7 @@ class Bridge:
                 telegram_message_id=message.get("message_id", 0),
                 is_private=(message.get("chat") or {}).get("type") == "private")
             if reply and chat_id:
-                self._send_with_retry(chat_id, reply)
+                self._send_reply(chat_id, reply)
         self._save_state()
         for task in self.queue.open_for(self.config.muse_id):
             claimed = self.queue.claim(task["id"])

@@ -88,8 +88,12 @@ Lệnh ghi `@bot` khác thì bot bỏ qua. Bridge chỉ ghi log tên lệnh
 kiểm tra được bot có nhận tin hay không.
 
 Đường truyền từ máy tới Telegram hay bị rớt ("Remote end closed
-connection"), nên bridge gửi trả lời tối đa 3 lần mới bỏ — một lần
-gửi lỗi không còn làm mất câu trả lời nữa.
+connection") — thường là rớt PHẢN HỒI sau khi Telegram đã nhận tin.
+Vì `sendMessage` không có idempotency key nên bridge chỉ gửi trả lời
+ĐÚNG 1 LẦN, không thử lại: thử lại sẽ gửi trùng (đã xảy ra với
+/status và /ping ngày 2026-11-29). Lỡ mất 1 câu trả lời thì người
+dùng gửi lại lệnh là xong. Mỗi dòng log trong `bridge.log` chỉ ghi
+1 lần (trước đây ghi trùng 2 lần do vừa print vừa ghi file).
 
 ## Nói chuyện với bot mà không giao việc
 
