@@ -160,6 +160,18 @@ class Bridge:
         is never spammed and no reply loop can start.
         """
         text = (text or "").strip()
+        # Telegram group syntax: a command may carry this bot's mention,
+        # either as a leading "@bot" ("@alleader01_bot /status") or as a
+        # "/cmd@bot" suffix ("/status@alleader01_bot"). Both must work —
+        # matching only the bare "/status" silently ignored every command
+        # Le actually sent in the group. A command addressed to a
+        # DIFFERENT bot is not ours: drop it.
+        text = self._normalize_command(text)
+        if text.startswith("/"):
+            # Log only the command word, never the arguments (a task card
+            # may carry real work content). This is what makes "the bot
+            # got my message but did nothing" diagnosable afterwards.
+            self._log(f"lenh {text.split(None, 1)[0]} tu {sender_id} chat {chat_id}")
         if text in ("/start", "/help"):
             return (
                 f"Toi la {self.config.muse_name} ({self.config.muse_id}, "
@@ -236,6 +248,47 @@ class Bridge:
                 "hoac noi voi Muse cua toi trong khung chat."
             )
         return None
+
+    # Commands the bridge answers. Anything else starting with "/" —
+    # notably "/task@..." cards — is left untouched so parse_task still
+    # sees the mention line and the card format byte-for-byte.
+    _KNOWN_COMMANDS = ("/start", "/help", "/ping", "/status", "/whoami",
+                       "/assign")
+
+    def _normalize_command(self, text: str) -> str:
+        """Strip this bot's mention from a command, return "" if the
+        command is addressed to a different bot."""
+        own = (self.config.bot_username or "").lower()
+        if own and text.lower().startswith("@" + own):
+            text = text[len(own) + 1:].strip()
+        if text.startswith("/"):
+            parts = text.split(None, 1)
+            cmd, rest = parts[0], (parts[1] if len(parts) > 1 else "")
+            if "@" in cmd:
+                name, _, target = cmd[1:].partition("@")
+                if "/" + name in self._KNOWN_COMMANDS:
+                    if not target or target.lower() == own:
+                        text = "/" + name + (" " + rest if rest else "")
+                    else:
+                        return ""  # lenh cho bot khac, khong phai minh
+        return text
+
+    def _send_with_retry(self, chat_id: str, text: str, tries: int = 3) -> bool:
+        """Send a reply, retrying transient Telegram disconnects.
+
+        The link from this VM to Telegram drops connections often
+        ("Remote end closed connection"), and a reply sent once and lost
+        used to vanish silently. Retry a few times before giving up.
+        """
+        for attempt in range(1, tries + 1):
+            try:
+                self.client.send_message(chat_id, text)
+                return True
+            except Exception as exc:
+                self._log(f"gui reply loi (lan {attempt}/{tries}): {exc}")
+                if attempt < tries:
+                    time.sleep(2)
+        return False
 
     def _handle_assign(self, text: str, sender_id: int) -> str:
         # /assign may be issued by the human operator (Le) to ANY bot —
@@ -319,10 +372,7 @@ class Bridge:
                 telegram_message_id=message.get("message_id", 0),
                 is_private=(message.get("chat") or {}).get("type") == "private")
             if reply and chat_id:
-                try:
-                    self.client.send_message(chat_id, reply)
-                except Exception as exc:
-                    self._log(f"gui reply loi: {exc}")
+                self._send_with_retry(chat_id, reply)
         self._save_state()
         for task in self.queue.open_for(self.config.muse_id):
             claimed = self.queue.claim(task["id"])

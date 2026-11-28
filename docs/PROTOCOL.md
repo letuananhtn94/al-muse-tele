@@ -81,6 +81,16 @@ Dang lam: 9f2c1a7b (60%)
   `ALLOWED_ASSIGNER_MUSE_IDS` của bot nhận quyết định, không phải do
   bot giao.
 
+Cả 3 cách viết đều được chấp nhận, trong group hay DM đều được:
+`/status`, `/status@alleader01_bot`, `@alleader01_bot /status`.
+Lệnh ghi `@bot` khác thì bot bỏ qua. Bridge chỉ ghi log tên lệnh
+(vd `lenh /status tu 6718517124`), không ghi nội dung, để sau này
+kiểm tra được bot có nhận tin hay không.
+
+Đường truyền từ máy tới Telegram hay bị rớt ("Remote end closed
+connection"), nên bridge gửi trả lời tối đa 3 lần mới bỏ — một lần
+gửi lỗi không còn làm mất câu trả lời nữa.
+
 ## Nói chuyện với bot mà không giao việc
 
 Bot không phải AI trò chuyện — nó chỉ hiểu lệnh và thẻ task. Muốn hỏi

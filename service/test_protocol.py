@@ -178,6 +178,32 @@ class TestBridgeDirect(unittest.TestCase):
             "bot oi, may dang lam gi vay", "-100123", 111, is_private=False)
         self.assertIsNone(reply)
 
+    def test_command_with_leading_mention(self):
+        # "@worker01_bot /status" — the way Le actually sent it.
+        reply = self.bridge.handle_text(
+            "@worker01_bot /status", "-100123", 111)
+        self.assertIn("worker-01", reply or "")
+        self.assertEqual(
+            self.bridge.handle_text("@worker01_bot /ping", "-100123", 111),
+            "pong")
+
+    def test_command_with_at_suffix(self):
+        # "/status@worker01_bot" — standard group syntax.
+        reply = self.bridge.handle_text(
+            "/status@worker01_bot", "-100123", 111)
+        self.assertIn("worker-01", reply or "")
+
+    def test_command_for_other_bot_ignored(self):
+        reply = self.bridge.handle_text(
+            "/status@other_bot", "-100123", 111)
+        self.assertIsNone(reply)
+
+    def test_assign_with_leading_mention(self):
+        reply = self.bridge.handle_text(
+            "@worker01_bot /assign worker-02 Cat clip | Cat clip 2.",
+            "-100123", 111)
+        self.assertIn("Da giao viec", reply or "")
+
 
 if __name__ == "__main__":
     unittest.main()
