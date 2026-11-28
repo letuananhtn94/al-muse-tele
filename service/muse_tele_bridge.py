@@ -218,10 +218,12 @@ class Bridge:
                 if not self.rate_limiter.allow(f"bot:{sender_bot}"):
                     self._log(f"bo task {task['id']}: qua gioi han toc do tu {sender_bot}")
                     return None
-            # Human senders (Le) may assign directly; workers still only
-            # accept tasks whose origin is the leader or the human.
-            if task["from"] == self.config.muse_id:
-                return None  # tu giao cho chinh minh
+            # Self-assignment is banned only for BOTS (loop prevention).
+            # A human (Le) may assign work to ANY bot, including the bot
+            # he is talking to — e.g. /assign leader01 sent to the leader
+            # bot itself. The sender_is_bot flag decides.
+            if task["from"] == self.config.muse_id and sender_is_bot:
+                return None  # bot tu giao cho chinh minh
             record = new_task_record(task_id=task["id"], to=task["to"],
                                      from_muse=task["from"], title=task["title"],
                                      body=task["body"], priority=task["priority"],
@@ -234,7 +236,7 @@ class Bridge:
             self._append_jsonl("inbox.jsonl", record)
             return f"Da nhan viec {task['id']}: {task['title']}"
         if text.startswith("/assign "):
-            return self._handle_assign(text, sender_id)
+            return self._handle_assign(text, sender_id, sender_is_bot)
         if is_private and not sender_is_bot and text and not text.startswith("/"):
             # Talk without assigning: only in a private DM, never in the
             # group — otherwise every group message would get a reply.
@@ -290,10 +292,15 @@ class Bridge:
                     time.sleep(2)
         return False
 
-    def _handle_assign(self, text: str, sender_id: int) -> str:
+    def _handle_assign(self, text: str, sender_id: int,
+                       sender_is_bot: bool = False) -> str:
         # /assign may be issued by the human operator (Le) to ANY bot —
-        # leader or worker. Whether the target bot actually accepts the
-        # task is decided by THAT bot's ALLOWED_ASSIGNER_MUSE_IDS, not here.
+        # leader or worker, INCLUDING the bot he is talking to (e.g.
+        # /assign leader01 sent to the leader bot). Whether the target
+        # bot actually accepts the task is decided by THAT bot's
+        # ALLOWED_ASSIGNER_MUSE_IDS, not here. Only a BOT is barred from
+        # assigning to itself — that is the loop guard, and it must not
+        # block the human operator.
         if not self.config.leader_telegram_user_ids:
             return ("Chua cau hinh LEADER_TELEGRAM_USER_IDS nen khong giao "
                     "viec qua Telegram duoc. Giao viec tu Space.")
@@ -303,7 +310,7 @@ class Bridge:
         try:
             target, _, payload = rest.partition(" ")
             target = validate_muse_id(target)
-            if target == self.config.muse_id:
+            if target == self.config.muse_id and sender_is_bot:
                 return "Khong tu giao viec cho chinh minh."
             title, _, body = payload.partition("|")
             title, body = title.strip(), body.strip()

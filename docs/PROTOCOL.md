@@ -155,6 +155,11 @@ Theo đúng khuyến nghị chống vòng lặp của Telegram:
 2. **Chỉ người được phép mới được giao:** task có `from` không phải
    leader và không nằm trong `ALLOWED_ASSIGNER_MUSE_IDS` của bot nhận
    thì bị bỏ. Worker giao cho worker chỉ được khi bot nhận cho phép.
+   Người vận hành (Le) thì được giao việc cho BẤT KỲ bot nào, kể cả
+   bot mình đang nói chuyện — vd `/assign leader01 ...` gửi cho chính
+   bot leader thì được chấp nhận, task vào inbox của leader. Chỉ BOT
+   mới bị cấm tự giao việc cho chính mình; luật đó chống vòng lặp,
+   không áp dụng cho người.
 3. **Không forward task:** `hop` luôn 0, bot không bao giờ đăng lại
    thẻ task đã nhận. Bot chỉ trả `[MUSE-RESULT]` / `[MUSE-STATUS]`,
    không bao giờ trả `[MUSE-TASK]` — trừ khi nó là người giao việc

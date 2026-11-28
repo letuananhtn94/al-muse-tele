@@ -115,7 +115,7 @@ class TestBridgeDirect(unittest.TestCase):
             "BOT_TO_BOT_ENABLED": "true",
             "ALLOWED_BOT_USERNAMES": "leader01_bot,worker02_bot,worker03_bot",
             "ALLOWED_ASSIGNER_MUSE_IDS": "worker-02",
-            "PEER_BOT_USERNAMES": "worker-02:worker02_bot,worker-03:worker03_bot",
+            "PEER_BOT_USERNAMES": "worker-01:worker01_bot,worker-02:worker02_bot,worker-03:worker03_bot",
             "LEADER_TELEGRAM_USER_IDS": "111",
             "DATA_DIR": self._tmp.name,
         })
@@ -163,9 +163,17 @@ class TestBridgeDirect(unittest.TestCase):
             "/assign worker-02 Cat clip | Cat clip 2.", "-100123", 999)
         self.assertEqual(reply, "Ban khong co quyen giao viec.")
 
-    def test_assign_to_self_rejected(self):
+    def test_assign_to_self_by_human_allowed(self):
+        # Le may assign work to ANY bot, including the bot he talks to.
         reply = self.bridge.handle_text(
             "/assign worker-01 Cat clip | Cat clip 2.", "-100123", 111)
+        self.assertIn("Da giao viec", reply or "")
+
+    def test_assign_to_self_by_bot_rejected(self):
+        # A bot assigning to itself is still barred (loop guard).
+        reply = self.bridge.handle_text(
+            "/assign worker-01 Cat clip | Cat clip 2.", "-100123", 111,
+            sender_is_bot=True, sender_bot_username="worker01_bot")
         self.assertIn("Khong tu giao viec", reply or "")
 
     def test_plain_dm_gets_help_reply(self):
